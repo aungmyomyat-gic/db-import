@@ -14,6 +14,8 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
   is used as the table name (`MDNNOP.csv` or `MDNNOP (1).csv` → `MDNNOP`). Columns
   are matched to the table by position, and blank values become NULL, or the
   type's default for NOT NULL columns. UTF-8 and Shift-JIS files both work.
+  Before importing CSV or Excel, choose **Keep trailing spaces** (default) or
+  **Right trim (half-width spaces)** in **Preview & Confirm**.
 - **Truncate Table** — empty one or more tables in a schema.
 - **Data Editor** — browse every record in any table:
   - row numbers, and a summary of primary keys, total rows and columns

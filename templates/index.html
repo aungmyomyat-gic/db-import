@@ -486,6 +486,11 @@
   .preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px }
   .preview-header .summary { font-size: .9rem; color: #94a3b8 }
   .preview-header .summary strong { color: #818cf8 }
+  #import-text-space-options { border: 0; margin-top: 14px; min-width: 0 }
+  #import-text-space-options legend { color: #94a3b8; font-size: .85rem }
+  .import-space-choices { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin-top: 8px }
+  .import-space-choices label { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer }
+  .import-space-choices input { accent-color: #4f46e5 }
   .tbl { width: 100%; border-collapse: collapse; font-size: .875rem }
   .tbl th {
     text-align: left; padding: 8px 12px;
@@ -1037,6 +1042,13 @@
       <tbody id="preview-body"></tbody>
     </table>
 
+    <fieldset id="import-text-space-options">
+      <legend>Trailing spaces in text fields</legend>
+      <div class="import-space-choices">
+        <label><input type="radio" name="import-text-spaces" value="keep" checked> Keep trailing spaces</label>
+        <label><input type="radio" name="import-text-spaces" value="trim"> Right trim (half-width spaces)</label>
+      </div>
+    </fieldset>
     <div class="btn-row">
       <button class="btn" id="btn-import"><span>Import selected tables</span></button>
       <span id="select-count" style="align-self:center;color:#64748b;font-size:.82rem"></span>
@@ -2437,6 +2449,7 @@ function updateSelectCount() {
 $('btn-import').addEventListener('click', () => {
   const tables = selectedNames()
   if (!tables.length) { showErr($('err-import'), 'Select at least one table.'); return }
+  const textSpaces = document.querySelector('input[name="import-text-spaces"]:checked').value
   hide($('err-import'))
   hide($('card-results'))
   clearImportPolling()
@@ -2446,7 +2459,11 @@ $('btn-import').addEventListener('click', () => {
   fetch('/import', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tables, schemas: Object.fromEntries(tables.map(name => [name, schemaFor(name)])) })
+    body: JSON.stringify({
+      tables,
+      schemas: Object.fromEntries(tables.map(name => [name, schemaFor(name)])),
+      text_spaces: textSpaces,
+    })
   })
   .then(r => r.json())
   .then(data => {
@@ -2478,6 +2495,7 @@ function setImportControlsDisabled(disabled) {
   rowChecks().forEach(chk => { chk.disabled = disabled })
   $('chk-all').disabled = disabled
   schemaSelects().forEach(sel => { sel.disabled = disabled })
+  $('import-text-space-options').disabled = disabled
   $('btn-change-sheet').disabled = disabled
   $('btn-rescan').disabled = disabled
 }

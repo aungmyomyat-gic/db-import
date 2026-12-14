@@ -1119,6 +1119,9 @@ def do_import():
     tmp_path   = session.get("tmp_path")
     sheet_name = session.get("sheet_name")
     payload = request.json or {}
+    text_spaces = payload.get("text_spaces")
+    if text_spaces not in (None, "keep", "trim"):
+        return jsonify({"error": "text_spaces must be keep or trim."}), 400
 
     # Only import the tables the user ticked (None = all, for backward compat).
     selected = payload.get("tables")
@@ -1158,6 +1161,7 @@ def do_import():
         target=_run_import_job,
         args=(job_id, cfg, str(tmp_path), sheet_name, selected_names, preferred_schema, table_schemas,
               session.get("csv_table") if session.get("file_kind") == "csv" else None),
+        kwargs={"trim_trailing_spaces": text_spaces == "trim"},
         daemon=True,
     )
     worker.start()
@@ -1365,7 +1369,7 @@ def _fail_import_job(job_id, message):
 
 
 def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred_schema,
-                    table_schemas=None, csv_table=None):
+                    table_schemas=None, csv_table=None, *, trim_trailing_spaces=False):
     table_schemas = table_schemas or {}
     conn = None
     wb = None
@@ -1381,7 +1385,8 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
 
         if csv_table:
             _run_csv_import(job_id, conn, tmp_path, csv_table, selected_names,
-                            table_schemas.get(csv_table) or preferred_schema)
+                            table_schemas.get(csv_table) or preferred_schema,
+                            trim_trailing_spaces=trim_trailing_spaces)
             _finish_import_job(job_id)
             return
 
@@ -1411,7 +1416,8 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
                     result = {"name": table_name, "status": "skip", "message": "Header row empty", "errors": []}
                 else:
                     progress_cb = lambda done, total, tn=table_name: _mark_job_progress(job_id, tn, done, total)
-                    result = _import_one(conn, table_name, headers, rows, schema, progress_cb)
+                    result = _import_one(conn, table_name, headers, rows, schema, progress_cb,
+                                         trim_trailing_spaces=trim_trailing_spaces)
             except Exception as e:
                 try:
                     conn.rollback()
@@ -1445,7 +1451,7 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
                 pass
 
 
-def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema):
+def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema, *, trim_trailing_spaces=False):
     if selected_names is None:
         _replace_job_queue(job_id, [table_name])
     elif table_name not in selected_names:
@@ -1456,7 +1462,8 @@ def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema):
     try:
         rows, _ = read_csv_rows(tmp_path)
         progress_cb = lambda done, total: _mark_job_progress(job_id, table_name, done, total)
-        result = _import_one(conn, table_name, None, rows, schema, progress_cb)
+        result = _import_one(conn, table_name, None, rows, schema, progress_cb,
+                             trim_trailing_spaces=trim_trailing_spaces)
     except Exception as e:
         try:
             conn.rollback()
@@ -1467,13 +1474,17 @@ def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema):
                     result.get("errors", []), schema=schema)
 
 
-def _values_for_insert(row, plan, db_cols):
+def _values_for_insert(row, plan, db_cols, *, trim_trailing_spaces=False):
     values = []
     for col_name, src in plan:
         if src[0] == "sheet":
             v = row[src[1]]
-            if v is None and not db_cols[col_name.upper()]["nullable"]:
-                v = _type_default(db_cols[col_name.upper()]["type"])
+            column = db_cols[col_name.upper()]
+            dtype = column["type"]
+            if trim_trailing_spaces and isinstance(v, str) and dtype in STRING_TYPES:
+                v = v.rstrip(" ") or None
+            if v is None and not column["nullable"]:
+                v = _type_default(dtype)
             values.append(v)
         else:  # "fill"
             values.append(src[1])
@@ -1502,7 +1513,8 @@ def _insert_batch(cursor, insert_sql, batch, error_samples):
     return inserted, errors
 
 
-def _import_one(conn, table_name, headers, rows, preferred_schema="lvapdbf", progress_cb=None):
+def _import_one(conn, table_name, headers, rows, preferred_schema="lvapdbf", progress_cb=None,
+                *, trim_trailing_spaces=False):
     """
     Replace the table's rows. headers=None means a header-less CSV: the row
     values are matched to the table's columns by position.
@@ -1586,7 +1598,7 @@ def _import_one(conn, table_name, headers, rows, preferred_schema="lvapdbf", pro
     if progress_cb:
         progress_cb(0, total_rows)
     for row in rows:
-        batch.append(_values_for_insert(row, plan, db_cols))
+        batch.append(_values_for_insert(row, plan, db_cols, trim_trailing_spaces=trim_trailing_spaces))
         if len(batch) >= IMPORT_BATCH_SIZE:
             batch_inserted, batch_errors = _insert_batch(cursor, insert_sql, batch, error_samples)
             inserted += batch_inserted
