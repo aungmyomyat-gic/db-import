@@ -5,9 +5,10 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import app as importer
+import db_import.datacheck as datacheck
+from db_patch import db_patches
 from test_csv_sql_export import FakeConnection
 
 # (name, type, max length, precision, scale, nullable) as INFORMATION_SCHEMA returns them
@@ -23,9 +24,8 @@ class DataCheckTests(unittest.TestCase):
         data = {"schema": schema, "file": (io.BytesIO(raw), filename)}
         if text_spaces is not None:
             data["text_spaces"] = text_spaces
-        with patch.object(importer, "load_config", return_value=CONFIG), \
-             patch.object(importer, "_build_conn_str", return_value=("mock", None)), \
-             patch.object(importer.pyodbc, "connect", return_value=FakeConnection(metadata=METADATA)):
+        p1, p2, p3 = db_patches(CONFIG, FakeConnection(metadata=METADATA))
+        with p1, p2, p3:
             return client.post("/data/check", data=data, content_type="multipart/form-data")
 
     def test_csv_and_tsv_give_the_same_problems(self):
@@ -75,7 +75,7 @@ class DataCheckTests(unittest.TestCase):
             path.write_bytes(b"001\tx\tok\n")
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                importer._datacheck_log(FakeConnection(metadata=METADATA), str(path), "lvapdbf", "MDNNOP", "\t")
+                datacheck._datacheck_log(FakeConnection(metadata=METADATA), str(path), "lvapdbf", "MDNNOP", "\t")
         log = output.getvalue()
         self.assertIn("[DATA CHECK] lvapdbf.MDNNOP: 1 problems", log)
         self.assertIn("Column: QTY numeric(8,0)", log)

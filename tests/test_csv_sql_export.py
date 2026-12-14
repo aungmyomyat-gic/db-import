@@ -12,6 +12,12 @@ from unittest.mock import patch
 import pyodbc
 
 import app as importer
+import db_import.delimited as delimited
+import db_import.import_jobs as import_jobs
+import db_import.import_runner as import_runner
+import db_import.importer as import_engine
+import db_import.sql_export as sql_export
+from db_patch import db_patches
 
 
 METADATA = [
@@ -110,17 +116,17 @@ class CsvSqlExportTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.csv_path = Path(self.directory.name) / "MDNNOP.csv"
         self.job_id = "test-csv-sql-export"
-        with importer.IMPORT_JOBS_LOCK:
-            importer.IMPORT_JOBS.clear()
+        with import_jobs.IMPORT_JOBS_LOCK:
+            import_jobs.IMPORT_JOBS.clear()
         self.addCleanup(self.clear_jobs)
 
     def clear_jobs(self):
-        with importer.IMPORT_JOBS_LOCK:
-            for job in importer.IMPORT_JOBS.values():
+        with import_jobs.IMPORT_JOBS_LOCK:
+            for job in import_jobs.IMPORT_JOBS.values():
                 if job.get("sql_path"):
                     Path(job["sql_path"]).unlink(missing_ok=True)
-            importer.IMPORT_JOBS.clear()
-        (Path(importer.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").unlink(missing_ok=True)
+            import_jobs.IMPORT_JOBS.clear()
+        (Path(import_jobs.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").unlink(missing_ok=True)
 
     def write_csv(self, rows, encoding="utf-8-sig"):
         with self.csv_path.open("w", encoding=encoding, newline="") as stream:
@@ -129,19 +135,19 @@ class CsvSqlExportTests(unittest.TestCase):
 
     def run_csv(self, connection, rows=None, schema="lvapdbf", encoding="utf-8-sig"):
         self.write_csv(rows or [["0001", "12.50", "O'Brien 日本語", "", ""]], encoding)
-        job = importer._new_import_job(self.job_id, ["MDNNOP"])
-        importer.IMPORT_JOBS[self.job_id] = job
-        importer._set_job_state(self.job_id, "running")
-        importer._run_csv_import(self.job_id, connection, str(self.csv_path), "MDNNOP", ["MDNNOP"], schema)
+        job = import_jobs._new_import_job(self.job_id, ["MDNNOP"])
+        import_jobs.IMPORT_JOBS[self.job_id] = job
+        import_jobs._set_job_state(self.job_id, "running")
+        import_runner._run_csv_import(self.job_id, connection, str(self.csv_path), "MDNNOP", ["MDNNOP"], schema)
         # Publishing the path alone must not make a running job downloadable.
-        self.assertNotIn("sql_download_url", importer._job_snapshot(job))
-        importer._finish_import_job(self.job_id)
+        self.assertNotIn("sql_download_url", import_jobs._job_snapshot(job))
+        import_jobs._finish_import_job(self.job_id)
         return job
 
     def test_result_reports_record_count_and_elapsed_ms(self):
         rows = [["0001", "12.50", "a", "", ""], ["0002", "", "b", "1", "2026-11-22"]]
         job = self.run_csv(FakeConnection(), rows)
-        result = importer._job_snapshot(job)["results"][0]
+        result = import_jobs._job_snapshot(job)["results"][0]
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["records"], 2)
         self.assertIsInstance(result["elapsed_ms"], int)
@@ -151,7 +157,7 @@ class CsvSqlExportTests(unittest.TestCase):
         connection = FakeConnection()
         rows = [["0001", "12.50", " O'Brien 日本語  ", "", ""],
                 ["0002", "", "line\r\nGO\r\ntext", "1", "2026-11-22"]]
-        with patch.object(importer, "IMPORT_BATCH_SIZE", 1):
+        with patch.object(import_engine, "IMPORT_BATCH_SIZE", 1):
             job = self.run_csv(connection, rows)
         self.assertEqual(connection.committed, [
             ("0001", "12.50", " O'Brien 日本語", 0, "1900-01-01", ""),
@@ -172,7 +178,7 @@ class CsvSqlExportTests(unittest.TestCase):
         self.assertTrue(sql.endswith(");\n"))
         self.assertNotIn("BEGIN TRY", sql)
         self.assertNotIn("TRUNCATE", sql)
-        self.assertIn("sql_download_url", importer._job_snapshot(job))
+        self.assertIn("sql_download_url", import_jobs._job_snapshot(job))
         self.assertEqual(job["results"][0]["status"], "ok")
 
     def test_shift_jis_and_successful_row_fallback(self):
@@ -214,7 +220,7 @@ class CsvSqlExportTests(unittest.TestCase):
                                       (2000, [1000, 1000]), (2001, [1000, 1000, 1])):
             with self.subTest(rows=count):
                 rows = [[str(index).zfill(5)] for index in range(count)]
-                importer._write_import_sql(path, "lvapdbf", "MSHBRP", plan, rows, columns)
+                sql_export._write_import_sql(path, "lvapdbf", "MSHBRP", plan, rows, columns)
                 sql = path.read_text(encoding="utf-8-sig")
                 self.assertEqual(sql.count("DELETE FROM lvapdbf.MSHBRP;"), 1)
                 blocks = sql.split("INSERT INTO lvapdbf.MSHBRP\nVALUES\n")[1:]
@@ -225,7 +231,7 @@ class CsvSqlExportTests(unittest.TestCase):
     def test_reserved_schema_and_table_names_are_delimited(self):
         path = Path(self.directory.name) / "reserved.sql"
         columns = {"CODE": {"name": "CODE", "type": "varchar", "nullable": False}}
-        importer._write_import_sql(path, "order", "SELECT", [("CODE", ("sheet", 0))], [["0001"]], columns)
+        sql_export._write_import_sql(path, "order", "SELECT", [("CODE", ("sheet", 0))], [["0001"]], columns)
         self.assertEqual(path.read_text(encoding="utf-8-sig"), (
             "DELETE FROM [order].[SELECT];\nINSERT INTO [order].[SELECT]\nVALUES\n(N'0001');\n"
         ))
@@ -235,8 +241,8 @@ class CsvSqlExportTests(unittest.TestCase):
         job = self.run_csv(connection, [["GOOD"], ["BAD"]])
         self.assertEqual(len(connection.committed), 1)
         self.assertEqual(job["results"][0]["status"], "warn")
-        self.assertNotIn("sql_download_url", importer._job_snapshot(job))
-        self.assertFalse((Path(importer.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").exists())
+        self.assertNotIn("sql_download_url", import_jobs._job_snapshot(job))
+        self.assertFalse((Path(import_jobs.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").exists())
 
     def test_commit_failure_rolls_back_and_discards_script(self):
         connection = FakeConnection(commit_error=True)
@@ -244,28 +250,28 @@ class CsvSqlExportTests(unittest.TestCase):
         self.assertIsNone(connection.committed)
         self.assertEqual(connection.rollbacks, 1)
         self.assertEqual(job["results"][0]["status"], "failed")
-        self.assertNotIn("sql_download_url", importer._job_snapshot(job))
-        self.assertFalse((Path(importer.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").exists())
+        self.assertNotIn("sql_download_url", import_jobs._job_snapshot(job))
+        self.assertFalse((Path(import_jobs.SQL_EXPORT_DIR.name) / f"{self.job_id}.sql").exists())
 
     def test_export_write_failure_prevents_commit(self):
         connection = FakeConnection()
-        with patch.object(importer, "_write_import_sql", side_effect=OSError("Disk full")):
+        with patch.object(import_engine, "_write_import_sql", side_effect=OSError("Disk full")):
             job = self.run_csv(connection)
         self.assertIsNone(connection.committed)
         self.assertEqual(connection.rollbacks, 1)
         self.assertEqual(job["results"][0]["status"], "failed")
-        self.assertNotIn("sql_download_url", importer._job_snapshot(job))
+        self.assertNotIn("sql_download_url", import_jobs._job_snapshot(job))
 
     def test_missing_table_is_skipped_without_sql(self):
         connection = FakeConnection(table_exists=False)
         job = self.run_csv(connection)
         self.assertEqual(job["results"][0]["status"], "skip")
         self.assertIsNone(connection.committed)
-        self.assertNotIn("sql_download_url", importer._job_snapshot(job))
+        self.assertNotIn("sql_download_url", import_jobs._job_snapshot(job))
 
     def test_excel_import_still_runs_without_an_export(self):
         connection = FakeConnection()
-        result = importer._import_one(connection, "MDNNOP", ["CODE", "DESCRIPTION"],
+        result = import_engine._import_one(connection, "MDNNOP", ["CODE", "DESCRIPTION"],
                                       [["0001", "Excel 日本語"]])
         self.assertEqual(result["status"], "ok")
         self.assertEqual(connection.committed[0][0], "0001")
@@ -308,40 +314,40 @@ class CsvSqlExportTests(unittest.TestCase):
 
     def test_csv_header_detection_and_preview_counts(self):
         names = ["CODE", "AMOUNT", "DESCRIPTION"]
-        self.assertTrue(importer.csv_has_header(["code", " AMOUNT ", ""], names))
-        self.assertTrue(importer.csv_has_header(["CODE", "AMOUNT", "OTHER"], names))
-        self.assertFalse(importer.csv_has_header(["CODE", "1", "x"], names))
-        self.assertFalse(importer.csv_has_header(["", ""], names))
+        self.assertTrue(delimited.csv_has_header(["code", " AMOUNT ", ""], names))
+        self.assertTrue(delimited.csv_has_header(["CODE", "AMOUNT", "OTHER"], names))
+        self.assertFalse(delimited.csv_has_header(["CODE", "1", "x"], names))
+        self.assertFalse(delimited.csv_has_header(["", ""], names))
         rows = [["CODE", "AMOUNT"], ["1", "2"], ["3", "4"]]
-        preview = importer._csv_preview("MDNNOP", rows, 2, True)
+        preview = delimited._csv_preview("MDNNOP", rows, 2, True)
         self.assertEqual((preview["records"], preview["row_range"], preview["col_range"]),
                          (2, "2:3", "Header row"))
-        preview = importer._csv_preview("MDNNOP", rows, 2, False)
+        preview = delimited._csv_preview("MDNNOP", rows, 2, False)
         self.assertEqual((preview["records"], preview["row_range"]), (3, "1:3"))
 
     def test_sql_literals_keep_quotes_unicode_numeric_precision_and_binary(self):
-        self.assertEqual(importer._sql_literal("O'Brien 日本語"), "N'O''Brien 日本語'")
-        self.assertEqual(importer._sql_literal(Decimal("12345678901234567890.1234")), "12345678901234567890.1234")
-        self.assertEqual(importer._sql_literal(Decimal("1E+30")), "1000000000000000000000000000000")
-        self.assertEqual(importer._sql_literal(None), "NULL")
-        self.assertEqual(importer._sql_literal(b"\x00\xff"), "0x00FF")
-        self.assertEqual(importer._sql_literal(""), "N''")
-        self.assertEqual(importer._sql_literal(False), "0")
-        self.assertIn("nvarchar(max)", importer._sql_literal(("a" * 5000) + "\nGO\n"))
+        self.assertEqual(sql_export._sql_literal("O'Brien 日本語"), "N'O''Brien 日本語'")
+        self.assertEqual(sql_export._sql_literal(Decimal("12345678901234567890.1234")), "12345678901234567890.1234")
+        self.assertEqual(sql_export._sql_literal(Decimal("1E+30")), "1000000000000000000000000000000")
+        self.assertEqual(sql_export._sql_literal(None), "NULL")
+        self.assertEqual(sql_export._sql_literal(b"\x00\xff"), "0x00FF")
+        self.assertEqual(sql_export._sql_literal(""), "N''")
+        self.assertEqual(sql_export._sql_literal(False), "0")
+        self.assertIn("nvarchar(max)", sql_export._sql_literal(("a" * 5000) + "\nGO\n"))
 
     def test_numeric_strings_use_destination_types_without_changing_text_codes(self):
-        self.assertEqual(importer._sql_literal("00001", "varchar"), "N'00001'")
-        self.assertEqual(importer._sql_literal("00001", "int"), "1")
-        self.assertEqual(importer._sql_literal("0012.50", "decimal"), "12.50")
-        self.assertEqual(importer._sql_literal("+1.25e2", "float"), "1.25E+2")
-        self.assertEqual(importer._sql_literal("1e200", "float"), "1E+200")
-        self.assertEqual(importer._sql_literal("TRUE", "bit"), "1")
-        self.assertEqual(importer._sql_literal("false", "bit"), "0")
-        self.assertEqual(importer._sql_literal("20171021", "int"), "20171021")
-        self.assertEqual(importer._sql_literal("1e9999", "decimal"), "N'1e9999'")
-        self.assertEqual(importer._sql_literal("1e999999999999999999999999", "float"),
+        self.assertEqual(sql_export._sql_literal("00001", "varchar"), "N'00001'")
+        self.assertEqual(sql_export._sql_literal("00001", "int"), "1")
+        self.assertEqual(sql_export._sql_literal("0012.50", "decimal"), "12.50")
+        self.assertEqual(sql_export._sql_literal("+1.25e2", "float"), "1.25E+2")
+        self.assertEqual(sql_export._sql_literal("1e200", "float"), "1E+200")
+        self.assertEqual(sql_export._sql_literal("TRUE", "bit"), "1")
+        self.assertEqual(sql_export._sql_literal("false", "bit"), "0")
+        self.assertEqual(sql_export._sql_literal("20171021", "int"), "20171021")
+        self.assertEqual(sql_export._sql_literal("1e9999", "decimal"), "N'1e9999'")
+        self.assertEqual(sql_export._sql_literal("1e999999999999999999999999", "float"),
                          "N'1e999999999999999999999999'")
-        self.assertEqual(importer._sql_literal("0); DROP TABLE DATA;--", "int"),
+        self.assertEqual(sql_export._sql_literal("0); DROP TABLE DATA;--", "int"),
                          "N'0); DROP TABLE DATA;--'")
 
     def test_http_upload_import_download_and_session_isolation(self):
@@ -349,9 +355,8 @@ class CsvSqlExportTests(unittest.TestCase):
         connection = FakeConnection()
         client = importer.app.test_client()
         config = dict(host="example", port=1433, database="test", username="user", password="secret")
-        with patch.object(importer, "load_config", return_value=config), \
-             patch.object(importer, "_build_conn_str", return_value=("mock connection", None)), \
-             patch.object(importer.pyodbc, "connect", return_value=connection):
+        p1, p2, p3 = db_patches(config, connection)
+        with p1, p2, p3:
             upload = client.post("/upload", data={"file": (io.BytesIO(raw), "MDNNOP.csv")})
             self.assertEqual(upload.status_code, 200)
             with client.session_transaction() as browser_session:
@@ -384,7 +389,7 @@ class CsvSqlExportTests(unittest.TestCase):
             stranger = importer.app.test_client()
             self.assertEqual(stranger.get(download_url).status_code, 404)
             self.assertEqual(stranger.get(f"/import/status/{job_id}").status_code, 404)
-            job = importer.IMPORT_JOBS[job_id]
+            job = import_jobs.IMPORT_JOBS[job_id]
             job["state"] = "running"
             self.assertEqual(client.get(download_url).status_code, 409)
             self.assertNotIn("sql_download_url", client.get(f"/import/status/{job_id}").json)
@@ -401,25 +406,24 @@ class SqlGenerateTests(unittest.TestCase):
     CONFIG = dict(host="example", port=1433, database="test", username="user", password="secret")
 
     def setUp(self):
-        with importer.IMPORT_JOBS_LOCK:
-            importer.IMPORT_JOBS.clear()
+        with import_jobs.IMPORT_JOBS_LOCK:
+            import_jobs.IMPORT_JOBS.clear()
         self.addCleanup(self.clear_jobs)
 
     def clear_jobs(self):
-        with importer.IMPORT_JOBS_LOCK:
-            for job in importer.IMPORT_JOBS.values():
+        with import_jobs.IMPORT_JOBS_LOCK:
+            for job in import_jobs.IMPORT_JOBS.values():
                 if job.get("sql_path"):
                     Path(job["sql_path"]).unlink(missing_ok=True)
-            importer.IMPORT_JOBS.clear()
+            import_jobs.IMPORT_JOBS.clear()
 
     def generate(self, connection, raw, filename="MDNNOP.csv", schema="lvapdbf", *, text_spaces=None):
         client = importer.app.test_client()
         data = {"file": (io.BytesIO(raw), filename), "schema": schema}
         if text_spaces is not None:
             data["text_spaces"] = text_spaces
-        with patch.object(importer, "load_config", return_value=self.CONFIG), \
-             patch.object(importer, "_build_conn_str", return_value=("mock connection", None)), \
-             patch.object(importer.pyodbc, "connect", return_value=connection):
+        p1, p2, p3 = db_patches(self.CONFIG, connection)
+        with p1, p2, p3:
             response = client.post("/sql/generate", data=data)
             if response.status_code != 202:
                 return client, response, None
@@ -458,9 +462,9 @@ class SqlGenerateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "MDNNOP.csv"
             path.write_bytes(self.csv_bytes(rows))
-            job = importer._new_import_job("parity", ["MDNNOP"])
-            importer.IMPORT_JOBS["parity"] = job
-            importer._run_csv_import("parity", FakeConnection(), str(path), "MDNNOP", ["MDNNOP"], "lvapdbf")
+            job = import_jobs._new_import_job("parity", ["MDNNOP"])
+            import_jobs.IMPORT_JOBS["parity"] = job
+            import_runner._run_csv_import("parity", FakeConnection(), str(path), "MDNNOP", ["MDNNOP"], "lvapdbf")
             imported = Path(job["sql_path"]).read_text(encoding="utf-8-sig")
         self.assertEqual(generated, imported)
 
@@ -469,7 +473,7 @@ class SqlGenerateTests(unittest.TestCase):
         _, _, snapshot = self.generate(FakeConnection(), self.csv_bytes(rows, "\t"), "MDNNOP.tsv")
         self.assertEqual(snapshot["state"], "done")
         self.assertIn("header row found", snapshot["results"][0]["message"])
-        sql = Path(importer.IMPORT_JOBS[snapshot["job_id"]]["sql_path"]).read_text(encoding="utf-8-sig")
+        sql = Path(import_jobs.IMPORT_JOBS[snapshot["job_id"]]["sql_path"]).read_text(encoding="utf-8-sig")
         self.assertIn("NCHAR(9)", sql)   # the quoted tab is kept inside the value
         self.assertIn("N'0001'", sql)
 

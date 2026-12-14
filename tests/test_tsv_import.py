@@ -4,9 +4,11 @@ import io
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import app as importer
+import db_import.delimited as delimited
+import db_import.import_jobs as import_jobs
+from db_patch import db_patches
 from test_csv_sql_export import FakeConnection
 
 METADATA = [("CODE", "varchar", "YES", None), ("FILE_NAME", "varchar", "YES", None),
@@ -16,21 +18,19 @@ CONFIG = dict(host="example", port=1433, database="test", username="user", passw
 
 class TsvImportTests(unittest.TestCase):
     def setUp(self):
-        with importer.IMPORT_JOBS_LOCK:
-            importer.IMPORT_JOBS.clear()
+        with import_jobs.IMPORT_JOBS_LOCK:
+            import_jobs.IMPORT_JOBS.clear()
         self.addCleanup(self.clear_jobs)
 
     def clear_jobs(self):
-        with importer.IMPORT_JOBS_LOCK:
-            for job in importer.IMPORT_JOBS.values():
+        with import_jobs.IMPORT_JOBS_LOCK:
+            for job in import_jobs.IMPORT_JOBS.values():
                 if job.get("sql_path"):
                     Path(job["sql_path"]).unlink(missing_ok=True)
-            importer.IMPORT_JOBS.clear()
+            import_jobs.IMPORT_JOBS.clear()
 
     def patched(self, connection):
-        return (patch.object(importer, "load_config", return_value=CONFIG),
-                patch.object(importer, "_build_conn_str", return_value=("mock", None)),
-                patch.object(importer.pyodbc, "connect", return_value=connection))
+        return db_patches(CONFIG, connection)
 
     def upload(self, client, raw, filename="MSHHKP.tsv"):
         response = client.post("/upload", data={"file": (io.BytesIO(raw), filename)},
@@ -59,15 +59,15 @@ class TsvImportTests(unittest.TestCase):
 
     def test_tabs_split_values_and_quoted_values_keep_their_tabs(self):
         raw = '1\ta,b,c.pdf\t3\n\n2\t"memo\twith tab"\t"say ""hi"""\n'.encode("cp932")
-        self.assertEqual(importer.parse_delimited(raw, "\t"),
+        self.assertEqual(delimited.parse_delimited(raw, "\t"),
                          [(1, ["1", "a,b,c.pdf", "3"]), (3, ["2", "memo\twith tab", 'say "hi"'])])
 
     def test_what_csv_to_tsv_writes_is_read_back_exactly(self):
         values = ["06800", "→\t8885008400920。\t\tマ", 'a "b".pdf', "a,b,c.pdf", " ", ""]
-        line = importer._tsv_line(values)
-        self.assertEqual(importer.parse_delimited(line.encode("utf-8"), "\t"), [(1, values)])
+        line = delimited._tsv_line(values)
+        self.assertEqual(delimited.parse_delimited(line.encode("utf-8"), "\t"), [(1, values)])
         # The comma CSV reader is unchanged.
-        self.assertEqual(importer.parse_delimited(b'1,"a,b.pdf",3\n'), [(1, ["1", "a,b.pdf", "3"])])
+        self.assertEqual(delimited.parse_delimited(b'1,"a,b.pdf",3\n'), [(1, ["1", "a,b.pdf", "3"])])
 
     def test_preview_reports_header_and_rows_with_the_wrong_number_of_values(self):
         connection = FakeConnection(metadata=METADATA)
@@ -139,7 +139,7 @@ class TsvImportTests(unittest.TestCase):
             response = self.upload(client, b"1\t2\n", "123.tsv")
         self.assertEqual(response.status_code, 400)
         self.assertIn("TSV file name must start with the table name", response.get_json()["error"])
-        self.assertEqual(importer.IMPORT_JOBS, {})
+        self.assertEqual(import_jobs.IMPORT_JOBS, {})
 
 
 if __name__ == "__main__":

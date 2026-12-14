@@ -8,9 +8,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import app as importer
+import db_import.delimited as delimited
+import db_import.import_jobs as import_jobs
+import db_import.import_runner as import_runner
+import db_import.routes.common as route_common
+from db_patch import db_patches
 from test_csv_sql_export import FakeConnection
 
 COLUMNS = ["CODE", "AMOUNT", "DESCRIPTION", "ACTIVE"]
@@ -21,67 +25,67 @@ CONFIG = dict(host="example", port=1433, database="test", username="user", passw
 
 class CheckHeaderTests(unittest.TestCase):
     def test_every_value_is_a_column_name_is_a_header(self):
-        check = importer.check_header(["CODE", "AMOUNT", "DESCRIPTION", "ACTIVE"], COLUMNS)
+        check = delimited.check_header(["CODE", "AMOUNT", "DESCRIPTION", "ACTIVE"], COLUMNS)
         self.assertEqual((check["status"], check["header"], check["percent"]), ("header", True, 100))
         self.assertEqual(check["unknown"], [])
 
     def test_header_in_any_order_full_width_lower_case_and_padding(self):
-        check = importer.check_header(["ａｍｏｕｎｔ", " code ", "", ""], COLUMNS)
+        check = delimited.check_header(["ａｍｏｕｎｔ", " code ", "", ""], COLUMNS)
         self.assertEqual((check["status"], check["matched"], check["cells"]), ("header", 2, 2))
         self.assertEqual(check["missing"], ["DESCRIPTION", "ACTIVE"])
 
     def test_no_value_is_a_column_name_is_no_header(self):
-        check = importer.check_header(["0001", "12.50", "text", "1"], COLUMNS)
+        check = delimited.check_header(["0001", "12.50", "text", "1"], COLUMNS)
         self.assertEqual((check["status"], check["header"], check["percent"]), ("none", False, 0))
 
     def test_header_with_a_typo_is_a_warning_and_defaults_to_header(self):
-        check = importer.check_header(["CODE", "AMOUNT", "DESCRIPTON", "ACTIVE"], COLUMNS)
+        check = delimited.check_header(["CODE", "AMOUNT", "DESCRIPTON", "ACTIVE"], COLUMNS)
         self.assertEqual((check["status"], check["header"], check["percent"]), ("partial", True, 75))
         self.assertEqual(check["unknown"], ["DESCRIPTON"])
 
     def test_one_matching_value_is_a_warning_and_defaults_to_data(self):
-        check = importer.check_header(["0001", "CODE", "text", "1"], COLUMNS)
+        check = delimited.check_header(["0001", "CODE", "text", "1"], COLUMNS)
         self.assertEqual((check["status"], check["header"], check["percent"]), ("partial", False, 25))
 
     def test_a_tiny_partial_match_still_shows_at_least_one_percent(self):
-        check = importer.check_header(["CODE"] + [str(n) for n in range(199)], COLUMNS)
+        check = delimited.check_header(["CODE"] + [str(n) for n in range(199)], COLUMNS)
         self.assertEqual((check["status"], check["percent"]), ("partial", 1))
 
     def test_duplicates_are_reported(self):
-        check = importer.check_header(["CODE", "code", "AMOUNT"], COLUMNS)
+        check = delimited.check_header(["CODE", "code", "AMOUNT"], COLUMNS)
         self.assertEqual(check["duplicates"], ["code"])
 
     def test_user_choice_overrides_the_automatic_one(self):
-        check = importer.check_header(["0001", "CODE", "text", "1"], COLUMNS)
-        self.assertFalse(importer.resolve_header(check, "auto"))
-        self.assertTrue(importer.resolve_header(check, "yes"))
-        self.assertFalse(importer.resolve_header(check, "no"))
-        with self.assertRaises(importer.RouteError):
-            importer.header_mode_arg("maybe")
+        check = delimited.check_header(["0001", "CODE", "text", "1"], COLUMNS)
+        self.assertFalse(delimited.resolve_header(check, "auto"))
+        self.assertTrue(delimited.resolve_header(check, "yes"))
+        self.assertFalse(delimited.resolve_header(check, "no"))
+        with self.assertRaises(route_common.RouteError):
+            route_common.header_mode_arg("maybe")
 
 
 class HeaderModeImportTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        with importer.IMPORT_JOBS_LOCK:
-            importer.IMPORT_JOBS.clear()
+        with import_jobs.IMPORT_JOBS_LOCK:
+            import_jobs.IMPORT_JOBS.clear()
         self.addCleanup(self.clear_jobs)
 
     def clear_jobs(self):
-        with importer.IMPORT_JOBS_LOCK:
-            for job in importer.IMPORT_JOBS.values():
+        with import_jobs.IMPORT_JOBS_LOCK:
+            for job in import_jobs.IMPORT_JOBS.values():
                 if job.get("sql_path"):
                     Path(job["sql_path"]).unlink(missing_ok=True)
-            importer.IMPORT_JOBS.clear()
+            import_jobs.IMPORT_JOBS.clear()
 
     def run_csv(self, raw, header_mode):
         path = Path(self.directory.name) / "MDNNOP.csv"
         path.write_bytes(raw)
         connection = FakeConnection(metadata=METADATA)
-        job = importer._new_import_job("header-mode", ["MDNNOP"])
-        importer.IMPORT_JOBS["header-mode"] = job
-        importer._run_csv_import("header-mode", connection, str(path), "MDNNOP", ["MDNNOP"], "lvapdbf",
+        job = import_jobs._new_import_job("header-mode", ["MDNNOP"])
+        import_jobs.IMPORT_JOBS["header-mode"] = job
+        import_runner._run_csv_import("header-mode", connection, str(path), "MDNNOP", ["MDNNOP"], "lvapdbf",
                                  ",", header_mode)
         return connection, job["results"][0]
 
@@ -111,9 +115,7 @@ class HeaderModeImportTests(unittest.TestCase):
 
 class HeaderCheckRouteTests(unittest.TestCase):
     def patched(self, connection):
-        return (patch.object(importer, "load_config", return_value=CONFIG),
-                patch.object(importer, "_build_conn_str", return_value=("mock", None)),
-                patch.object(importer.pyodbc, "connect", return_value=connection))
+        return db_patches(CONFIG, connection)
 
     def test_csv_header_check_uses_the_chosen_schema_table(self):
         client = importer.app.test_client()
@@ -164,7 +166,7 @@ class HeaderCheckRouteTests(unittest.TestCase):
                 if status["state"] in {"done", "failed"}:
                     break
                 time.sleep(0.01)
-        self.addCleanup(lambda: Path(importer.IMPORT_JOBS.get(job["job_id"], {}).get("sql_path", "/nonexistent"))
+        self.addCleanup(lambda: Path(import_jobs.IMPORT_JOBS.get(job["job_id"], {}).get("sql_path", "/nonexistent"))
                         .unlink(missing_ok=True))
         self.assertEqual((auto["check"]["status"], auto["header"], auto["records"]), ("partial", True, 1))
         self.assertEqual((as_data["header"], as_data["records"], as_data["header_mode"]), (False, 2, "no"))

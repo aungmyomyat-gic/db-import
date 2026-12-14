@@ -3,9 +3,10 @@
 import base64
 import io
 import unittest
-from unittest.mock import patch
 
 import app as importer
+import db_import.delimited as delimited
+from db_patch import db_patches
 from test_csv_sql_export import FakeConnection
 
 FILE_COLUMNS = ("SHKTRM", "SHKFL1", "SHKFL2", "SHKFL3")
@@ -14,7 +15,7 @@ COLUMNS = ["SHKCD", "SHKNM", "SHKTRM", "SHKFL1", "SHKFL2", "SHKFL3", "UPDDT"]
 
 
 def convert(text, encoding="utf-8"):
-    tsv, report = importer.comma_csv_to_tsv(text.encode(encoding), COLUMNS, FILE_COLUMNS)
+    tsv, report = delimited.comma_csv_to_tsv(text.encode(encoding), COLUMNS, FILE_COLUMNS)
     return tsv.decode(encoding), report
 
 
@@ -71,8 +72,8 @@ class CommaCsvToTsvTests(unittest.TestCase):
         tsv, report = convert("1,N,a test.pdf,JN75 0.35GR,NV function.pdf,x.Docx,,X\n")
         self.assertEqual(tsv, "1\tN\ta test.pdf\tJN75 0.35GR,NV function.pdf\tx.Docx\t\tX\n")
         self.assertEqual(report["errors"], [])
-        self.assertTrue(importer._ends_file_name(" 報告書.PDF "))
-        self.assertFalse(importer._ends_file_name("archive.zip"))   # not in FILE_EXTENSIONS
+        self.assertTrue(delimited._ends_file_name(" 報告書.PDF "))
+        self.assertFalse(delimited._ends_file_name("archive.zip"))   # not in FILE_EXTENSIONS
 
     def test_value_with_a_tab_is_written_in_quotes(self):
         # Like line 5985: a memo with a tab, in a row whose file names also have commas.
@@ -101,18 +102,17 @@ class CommaCsvToTsvTests(unittest.TestCase):
                          ",".join(COLUMNS) + "\r\n2,名前,a,b,c\r\n")
 
     def test_utf8_bom_is_kept_only_when_present(self):
-        with_bom, _ = importer.comma_csv_to_tsv("﻿1,N,a.pdf,,,,X\n".encode("utf-8"),
+        with_bom, _ = delimited.comma_csv_to_tsv("﻿1,N,a.pdf,,,,X\n".encode("utf-8"),
                                                 COLUMNS, FILE_COLUMNS)
-        without, _ = importer.comma_csv_to_tsv(b"1,N,a.pdf,,,,X\n", COLUMNS, FILE_COLUMNS)
+        without, _ = delimited.comma_csv_to_tsv(b"1,N,a.pdf,,,,X\n", COLUMNS, FILE_COLUMNS)
         self.assertTrue(with_bom.startswith(b"\xef\xbb\xbf"))
         self.assertFalse(without.startswith(b"\xef\xbb\xbf"))
 
     def post(self, filename, connection=None, file_columns="SHKTRM, SHKFL1, SHKFL2, SHKFL3",
              raw=b"1,N,a,b,c.pdf,,,,X\n"):
         config = dict(host="example", port=1433, database="test", username="user", password="secret")
-        with patch.object(importer, "load_config", return_value=config), \
-             patch.object(importer, "_build_conn_str", return_value=("mock", None)), \
-             patch.object(importer.pyodbc, "connect", return_value=connection or FakeConnection()):
+        p1, p2, p3 = db_patches(config, connection or FakeConnection())
+        with p1, p2, p3:
             return importer.app.test_client().post("/convert/comma-csv-to-tsv", data={
                 "schema": "lvapdbf", "file_columns": file_columns,
                 "file": (io.BytesIO(raw), filename),
@@ -136,7 +136,7 @@ class CommaCsvToTsvTests(unittest.TestCase):
         data = self.post("MSHHKP.csv", connection, raw=b"1,N,a.pdf,,,,X\n2,N,a,b,c\n").get_json()
         self.assertEqual(data["error_count"], 1)
         self.assertEqual(base64.b64decode(data["error_csv_base64"]).decode(), "2,N,a,b,c\n")
-        self.assertEqual(importer.csv_table_name(data["error_csv_filename"]), "MSHHKP")
+        self.assertEqual(delimited.csv_table_name(data["error_csv_filename"]), "MSHHKP")
 
     def test_route_requires_the_file_name_columns(self):
         for blank in ("", "  ", " , 、 "):
@@ -159,9 +159,9 @@ class CommaCsvToTsvTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(data["tsv_base64"]).decode(), "1\ta,b.pdf\tc,d.png\tmemo\n")
 
     def test_column_list_parsing(self):
-        self.assertEqual(importer.parse_column_list(" SHKTRM, SHKFL1 SHKFL2、SHKFL3，shktrm "),
+        self.assertEqual(delimited.parse_column_list(" SHKTRM, SHKFL1 SHKFL2、SHKFL3，shktrm "),
                          ["SHKTRM", "SHKFL1", "SHKFL2", "SHKFL3"])
-        self.assertEqual(importer.parse_column_list(None), [])
+        self.assertEqual(delimited.parse_column_list(None), [])
 
 
 if __name__ == "__main__":
