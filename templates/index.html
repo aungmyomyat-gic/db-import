@@ -222,7 +222,6 @@
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
   }
   .side-panel #card-results > .btn-row .btn { justify-content: center; padding: 9px 10px }
-  .side-panel #card-results > .btn-row #btn-call-batch,
   .side-panel #card-results > .btn-row #btn-download-sql { grid-column: 1 / -1 }
   #btn-download-sql { text-decoration: none }
   .results-summary {
@@ -794,10 +793,8 @@
     <div class="card hidden" id="card-results">
       <div class="card-title done"><span class="step step-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span> Import Results</div>
       <div id="results-body"></div>
-      <div id="batch-status" class="alert hidden"></div>
       <div class="btn-row">
         <a class="btn success hidden" id="btn-download-sql" download>Download SQL</a>
-        <button class="btn hidden" id="btn-call-batch"></button>
         <button class="btn secondary" id="btn-change-sheet-results">Change sheet</button>
         <button class="btn secondary" id="btn-restart">Change file</button>
       </div>
@@ -835,7 +832,6 @@ const $  = id => document.getElementById(id)
 const show = el => el.classList.remove('hidden')
 const hide = el => el.classList.add('hidden')
 let importPollTimer = null
-let currentBatchJob = null
 let currentFileKind = 'excel'
 let currentFileFormat = 'csv'   // 'csv' or 'tsv' when currentFileKind is 'csv'
 let currentFileHandle = null
@@ -1212,7 +1208,6 @@ function handleFile(file) {
       if (data.error) { showErr($('err-upload'), data.error); return }
       currentFileStamp = `${file.lastModified}:${file.size}`
       hide($('file-change-warning'))
-      currentBatchJob = data.batch_job || null
       setFileKind(data.kind === 'csv' ? 'csv' : 'excel', data.format)
       const sel = $('sheet-select')
       sel.innerHTML = '<option value="">— select a sheet —</option>'
@@ -1580,7 +1575,6 @@ function pollImportJob(jobId) {
         if (data.error) showErr($('err-import'), data.error)
         buildResults(data.results || [])
         setupSqlDownload(data)
-        setupBatchButton(data.state === 'done')
         show($('card-results'))
       }
     })
@@ -1641,34 +1635,6 @@ function setupSqlDownload(data) {
   btn.download = data.sql_filename || 'import.sql'
   show(btn)
 }
-
-function setupBatchButton(importSucceeded) {
-  const btn = $('btn-call-batch')
-  hide($('batch-status'))
-  if (!importSucceeded || !currentBatchJob) { hide(btn); return }
-  btn.textContent = currentBatchJob.label
-  show(btn)
-}
-
-$('btn-call-batch').addEventListener('click', () => {
-  const btn = $('btn-call-batch')
-  const statusEl = $('batch-status')
-  setLoading(btn, true, currentBatchJob.label)
-  fetch('/call-batch', { method: 'POST' })
-    .then(r => r.json())
-    .then(data => {
-      setLoading(btn, false, currentBatchJob.label)
-      statusEl.className = data.error ? 'alert error' : 'alert info'
-      statusEl.textContent = data.error || `${currentBatchJob.label} triggered successfully.`
-      show(statusEl)
-    })
-    .catch(e => {
-      setLoading(btn, false, currentBatchJob.label)
-      statusEl.className = 'alert error'
-      statusEl.textContent = 'Could not call batch job: ' + e
-      show(statusEl)
-    })
-})
 
 const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>'
 const COPIED_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
@@ -1770,11 +1736,8 @@ function resetToFileUpload() {
   fileWatchTimer = null
   currentFileHandle = null
   currentFileStamp = null
-  currentBatchJob = null
   setFileKind('excel')
   hide($('file-change-warning'))
-  hide($('batch-status'))
-  hide($('btn-call-batch'))
   $('file-input').value = ''
   $('file-name').textContent = ''; hide($('file-name'))
   $('sheet-select').innerHTML = '<option value="">— upload a file first —</option>'

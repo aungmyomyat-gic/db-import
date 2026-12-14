@@ -1,6 +1,4 @@
 import tempfile
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -14,7 +12,6 @@ from db_import.delimited import (
     read_csv_rows,
     _csv_preview,
 )
-from db_import.batch import BATCH_BASE_URL, derive_batch_job
 
 bp = Blueprint("files", __name__)
 
@@ -63,7 +60,6 @@ def upload():
         "kind": session["file_kind"],
         "format": fmt,
         "table": table_name,
-        "batch_job": derive_batch_job(file.filename),
     })
 
 
@@ -104,20 +100,3 @@ def scan():
     wb.close()
     session["sheet_name"] = sheet_name
     return jsonify({"tables": tables})
-
-
-@bp.route("/call-batch", methods=["POST"])
-def call_batch():
-    """Trigger the batch endpoint matching the uploaded file's name."""
-    job = derive_batch_job(session.get("orig_filename"))
-    if not job:
-        return jsonify({"error": "Could not determine a batch job from the file name."}), 400
-
-    url = f"{BATCH_BASE_URL}/batch/{job['slug']}"
-    try:
-        with urllib.request.urlopen(url, timeout=15) as resp:
-            return jsonify({"ok": True, "slug": job["slug"], "status": resp.status})
-    except urllib.error.HTTPError as e:
-        return jsonify({"error": f"{url} responded {e.code}: {e.reason}"}), 502
-    except urllib.error.URLError as e:
-        return jsonify({"error": f"Could not reach {url}: {e.reason}"}), 502
