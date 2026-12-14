@@ -1,16 +1,11 @@
 # DB Import
 
-A small web app for loading Excel test data into SQL Server and working with
+A small web app for loading CSV / TSV test data into SQL Server and working with
 the tables afterwards. It runs in Docker and opens at http://localhost:5000.
 
 ## Features
 
-- **Import** — upload an Excel file, pick a sheet, and the app finds every table
-  under the **■ 実施前テストデータ** section (names like `MZAIHP(倉庫在庫マスタ)`).
-  Preview them, choose which to import, and insert them into the target schema.
-  If the file name contains `day job 12` / `month job 3`, the matching batch job
-  can be triggered after the import.
-- **CSV / TSV import** — in the same Import tab, choose a `.csv` (comma) or
+- **Import** — in the **Import** tab, choose a `.csv` (comma) or
   `.tsv` (tab) file; the file name is used as the table name (`MDNNOP.csv`,
   `MDNNOP.tsv` or `MDNNOP (1).csv` → `MDNNOP`). A value in double quotes may
   contain the separator, and the quotes are removed (`""` inside stands for one
@@ -49,9 +44,10 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
   one cell per table column (empty cells at the end of the line are dropped)
   just has its commas changed to tabs. Otherwise, in the file-name columns, a
   cell that is neither blank nor ending in one of the known extensions
-  (`FILE_EXTENSIONS` in `app.py`: pdf, docx, xlsx, jpg, xls, doc, png, txt,
-  tif, jpeg, pptx, gif, ppt, any letter case) is joined with the next cell, so
-  text like `JN75 0.35GR` is not taken for the end of a file name.
+  (`FILE_EXTENSIONS` in `db_import/delimited.py`: pdf, docx, xlsx, jpg, xls,
+  doc, png, txt, tif, jpeg, pptx, gif, ppt, any letter case) is joined with
+  the next cell, so text like `JN75 0.35GR` is not taken for the end of a file
+  name.
   Every other comma becomes a tab. A value that itself contains a tab (e.g. a
   memo pasted from Excel) is written in double quotes, `"a<TAB>b"`, so it stays
   one value; the TSV import removes the quotes and keeps the tab. A header row is kept, and
@@ -83,6 +79,8 @@ cd db-import
 docker compose up -d --build
 ```
 
+`bash setup.sh` is a shortcut for `docker compose up -d --build`.
+
 `docker-compose.yml` joins the `icl-lv-core-system_sazaby-network` Docker
 network, so start the ICL core system first. The project folder is mounted
 into the container, so a `git pull` updates the app straight away.
@@ -93,77 +91,27 @@ details. They are saved in `./data` and kept across updates.
 > If SQL Server runs on your own computer (not in Docker), use
 > `host.docker.internal` as the host.
 
-## Run locally with a shell script
-
-On a Windows customer PC, install **Git for Windows (Git Bash)**, **Python
-3.10 or newer**, and **Microsoft ODBC Driver 18 for SQL Server** once.
-The driver is available from [Microsoft](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server).
-For Linux/macOS, install the platform's SQL Server driver and ODBC driver
-manager as well as Python with `venv` support.
-
-Extract or copy this project folder to the PC. Open Git Bash in the folder
-(or a terminal on Linux/macOS), then run:
-
-```bash
-bash start.sh
-```
-
-The script creates a local `.venv`, installs the Python packages on the first
-run (internet access required), checks the ODBC driver, and opens the existing
-UI at http://127.0.0.1:5000. Later runs reuse the installed packages. Keep the
-terminal open while using the app; press **Ctrl+C** to stop it.
-
-Enter the database connection under **Connection**, select a headerless CSV
-named after its table, import it, then click **Download SQL** in the results.
-Connection settings use `data/db_config.json`, including the password, just
-as in the Docker version. Use the actual database server hostname/IP, or
-`localhost` for SQL Server on that PC. To change the local app port:
-
-```bash
-DB_IMPORT_PORT=5055 bash start.sh
-```
-
-`setup.sh` continues to start the Docker version.
-
-## Import a CSV / TSV from PowerShell
-
-`import-csv.ps1` imports one CSV or TSV file without the web app. It uses the
-same rules as the app's import (table name from the file name, header row
-detected automatically, blank values to NULL, defaults for NOT NULL columns),
-streams the file so large files (hundreds of MB) use little memory, and
-prints the record count and the import time in milliseconds:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\import-csv.ps1 'C:\data\MDNNOP.csv'
-```
-
-```
-Imported lvapdbf.MDNNOP
-  Records : 1,000,000
-  Inserted: 1,000,000
-  Time    : 15,836 ms  (read 970 ms, load 13,457 ms, write 1,253 ms)
-```
-
-The table's rows are replaced in one transaction: if any row fails, the table
-is left unchanged and the SQL Server error is shown. The connection comes from
-`data/db_config.json`; when its server name (e.g. `db`, the Docker name) does
-not resolve on the PC, `localhost,11433` is used. Options: `-Schema`, `-Table`
-(when the file name is not the table name), `-Header auto|yes|no`, `-Server`,
-`-Database`, `-User`, `-Password`, and `-Force` to skip the confirmation.
-Run `Get-Help .\import-csv.ps1 -Detailed` for details.
-
 ## Update
 
-When the app shows **Update available**, double-click `update.bat` (Windows) or
-run `./update.sh` (Mac / Linux) in the `db-import` folder. Both run:
+When the app shows **Update available**, go to **About** → **Updates**, click
+**Update to vX.Y.Z**, then **Update now** in the popup. This works only on the
+`main` branch. It runs `git pull --ff-only` for `main` inside the container,
+using the project folder mounted at `/app`. Flask debug mode reloads the code;
+reload the page afterwards.
+If the app says `Dockerfile` or `requirements.txt` changed, run this in the
+project folder:
+
+```bash
+docker compose up -d --build
+```
+
+To update manually, run these commands in the project folder, then reload the
+page:
 
 ```bash
 git pull --ff-only origin main
 docker compose up -d --build
 ```
-
-Then reload the page. The `--build` step is quick when nothing changed; it only
-really rebuilds when `Dockerfile` or `requirements.txt` changed.
 
 ## Stop / start
 
@@ -179,9 +127,7 @@ docker compose up -d    # start again
 | `No SQL Server ODBC driver found inside container` | Rebuild: `docker compose up -d --build` |
 | Can't connect to a database on your own PC | Use `host.docker.internal` as the host and check SQL Server listens on port 1433 |
 | Port 5000 is already in use | Change `"5000:5000"` to e.g. `"5050:5000"` in `docker-compose.yml`, then open http://localhost:5050 |
-| `git pull` fails in the update script | You have local changes in the folder. Run `git status`, then `git stash` or discard them, and run the update again |
-
-More detail on sharing, the database host and releasing is in [SHARE.md](SHARE.md).
+| `git pull` fails during an in-app or manual update | You have local changes in the folder. Run `git status`, then `git stash` or discard them, and run the update again |
 
 ---
 
@@ -193,7 +139,14 @@ Run the CSV import/SQL download tests with the project's dependencies installed:
 python -m unittest discover -s tests -v
 ```
 
-These tests use a simulated database and do not change any SQL Server data.
+Flask and pyodbc are installed in the Docker image, so you can also run:
+
+```bash
+docker compose run --rm web python -m unittest discover -s tests -v
+```
+
+Tests patch `db_import.config.CONFIG_PATH` and pyodbc via `tests/db_patch.py`,
+using temporary config files and a simulated database, never a real database.
 
 ```bash
 docker compose up --build
@@ -205,11 +158,31 @@ so code and template changes apply without a rebuild. Rebuild only when
 
 | File | What it is |
 | --- | --- |
-| `app.py` | Flask backend for file scanning, imports, SQL generation, and version checks |
+| `app.py` | Thin entrypoint: `create_app()` and `app.run` |
+| `db_import/__init__.py` | Flask app factory (`create_app`) |
+| `db_import/routes/` | Flask blueprints, one per area (see below) |
+| `db_import/config.py` | Load and save connection settings |
+| `db_import/db.py` | ODBC connection strings and connection checks |
+| `db_import/delimited.py` | CSV / TSV parsing, header checks and CSV → TSV |
+| `db_import/datacheck.py` | Validate data against database column metadata |
+| `db_import/importer.py` | Column mapping and batched database inserts |
+| `db_import/import_runner.py` | Background import and SQL generation runners |
+| `db_import/import_jobs.py` | Job state, progress and SQL download storage |
+| `db_import/sql_export.py` | SQL identifiers, literals and script output |
+| `db_import/values.py` | Value conversion and defaults for required columns |
+| `db_import/text.py` | Text normalization and invisible-character cleanup |
+| `db_import/updater.py` | Version checks and in-app self-update via git pull |
 | `templates/index.html` | The whole UI (HTML, CSS and JS in one file) |
+| `tests/` | Unit tests and database test helpers |
 | `version.json` | Current version, release notes and the update-check URL |
 | `release.sh` | Release script (see below) |
-| `update.sh` / `update.bat` | Update scripts for users |
+| `setup.sh` | Start Docker with `docker compose up -d --build` |
+
+In `db_import/routes/`, `main.py` serves the UI, version checks and updates;
+`settings.py` handles connection settings and schemas; `files.py` handles
+uploads and previews; `csv_tools.py` handles conversion, data checks and header
+checks; `imports.py` handles imports, status, SQL downloads and SQL generation.
+`common.py` provides shared route helpers.
 
 ### Releasing
 
