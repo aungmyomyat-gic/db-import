@@ -800,9 +800,17 @@ def run_query():
             conn.close()
 
 
+EDITOR_PAGE_SIZES = (1000, 2000, 5000, 10000)
+EDITOR_UNSORTABLE_TYPES = {"text", "ntext", "image", "xml", "geography", "geometry"}
+
+
+def _quote_identifier(value):
+    return "[" + value.replace("]", "]]") + "]"
+
+
 @app.route("/table-data", methods=["GET"])
 def get_table_data():
-    """Return all table rows plus metadata for safe row editing."""
+    """Return editor rows and metadata. The clipboard can request the whole table."""
     cfg = load_config()
     if not cfg:
         return jsonify({"error": "No DB connection saved."}), 400
@@ -810,6 +818,18 @@ def get_table_data():
     table_name = request.args.get("table", "").strip()
     if not schema or not table_name:
         return jsonify({"error": "Schema and table are required."}), 400
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        page_size = int(request.args.get("page_size", EDITOR_PAGE_SIZES[0]))
+    except ValueError:
+        return jsonify({"error": "page and page_size must be integers."}), 400
+    if page_size not in EDITOR_PAGE_SIZES:
+        allowed = ", ".join(map(str, EDITOR_PAGE_SIZES))
+        return jsonify({"error": f"page_size must be one of {allowed}."}), 400
+
+    copy_all = request.args.get("all") == "1"
+    sort_column = request.args.get("sort") or None
+    sort_dir = "desc" if request.args.get("dir", "").lower() == "desc" else "asc"
 
     conn_str, err = _build_conn_str(
         cfg["host"], cfg["port"], cfg["database"], cfg["username"], cfg["password"]
@@ -823,18 +843,41 @@ def get_table_data():
         columns, primary_keys = _table_metadata(cursor, schema, table_name)
         if not columns:
             return jsonify({"error": f"Table '{schema}.{table_name}' was not found."}), 404
-        safe_schema = schema.replace("]", "]]")
-        safe_table = table_name.replace("]", "]]")
-        order_sql = ""
-        if primary_keys:
-            order_sql = " ORDER BY " + ", ".join(f"[{key.replace(']', ']]')}]" for key in primary_keys)
-        cursor.execute(f"SELECT * FROM [{safe_schema}].[{safe_table}]{order_sql}")
+        for column in columns:
+            column["sortable"] = (column["type"] or "").lower() not in EDITOR_UNSORTABLE_TYPES
+        sortable_names = [column["name"] for column in columns if column["sortable"]]
+        order_terms = []
+        if sort_column:
+            if sort_column not in sortable_names:
+                if any(column["name"] == sort_column for column in columns):
+                    return jsonify({"error": f"Column '{sort_column}' cannot be sorted."}), 400
+                return jsonify({"error": f"Unknown sort column '{sort_column}'."}), 400
+            order_terms.append(f"{_quote_identifier(sort_column)} {sort_dir.upper()}")
+        # Use the primary key to break ties across page requests.
+        for name in primary_keys or sortable_names:
+            if name != sort_column:
+                order_terms.append(_quote_identifier(name))
+        qualified = f"{_quote_identifier(schema)}.{_quote_identifier(table_name)}"
+        order_sql = ", ".join(order_terms) or "(SELECT NULL)"
+        select_sql = f"SELECT * FROM {qualified} ORDER BY {order_sql}"
+        pagination = {}
+        if copy_all:
+            cursor.execute(select_sql)
+        else:
+            cursor.execute(f"SELECT COUNT_BIG(*) FROM {qualified}")
+            total_rows = int(cursor.fetchone()[0])
+            total_pages = max(1, (total_rows + page_size - 1) // page_size)
+            page = min(page, total_pages)
+            cursor.execute(f"{select_sql} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                           (page - 1) * page_size, page_size)
+            pagination = {"page": page, "page_size": page_size, "total_pages": total_pages}
         rows = [[_json_table_value(value) for value in row] for row in cursor.fetchall()]
         return jsonify({
             "schema": schema, "table": table_name, "columns": columns,
             "primary_keys": primary_keys,
             "identifier_columns": primary_keys or [column["name"] for column in columns],
-            "rows": rows, "total_rows": len(rows),
+            "rows": rows, "total_rows": len(rows) if copy_all else total_rows,
+            "sort": sort_column, "dir": sort_dir, **pagination,
         })
     except pyodbc.Error as e:
         return jsonify({"error": f"Could not load table data: {e}"}), 400

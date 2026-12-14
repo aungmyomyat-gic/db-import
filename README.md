@@ -18,8 +18,9 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
   **Right trim (half-width spaces)** in **Preview & Confirm**.
 - **Truncate Table** — empty one or more tables in a schema.
 - **Data Editor** — browse every record in any table:
+  - pages of 1,000, 2,000, 5,000, or 10,000 rows, starting at 1,000 rows per page
   - row numbers, and a summary of primary keys, total rows and columns
-  - sort by clicking a column header; search columns by name
+  - sort across all pages by clicking a column header, and search columns by name
   - edit rows in place (Edit mode)
   - copy rows to Excel, with or without the header
   - paste rows copied from Excel (Ctrl+V), review them, then insert

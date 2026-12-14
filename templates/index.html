@@ -223,6 +223,15 @@
   .btn-group .btn:first-child { border-radius: 8px 0 0 8px }
   .btn-group .btn:last-child { border-radius: 0 8px 8px 0; margin-left: -1px }
   .btn-group .btn:not(:disabled):hover { position: relative; z-index: 1 }
+  .data-pager {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 10px 14px; background: #111522; border-top: 1px solid #2d3148; color: #94a3b8; font-size: .82rem;
+  }
+  .data-pager label, .pager-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 }
+  .data-pager select, .data-pager input[type=text] { width: auto; height: 32px; font-size: .8rem }
+  .data-pager select { padding: 0 30px 0 10px; background-position: right 10px center }
+  .data-pager input[type=text] { width: 58px; padding: 0 8px; text-align: center }
+  .pager-nav .btn { width: 32px; padding: 0 }
 
   .editor-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; align-items: start }
   .editor-main { min-width: 0 }
@@ -283,7 +292,6 @@
   .table-summary .stat-label { color: #64748b }
   .table-summary .stat-value { font-weight: 600; color: #e2e8f0 }
   .table-summary .stat.pk .stat-value { color: #fbbf24 }
-  .table-summary .stat-sub { color: #64748b; font-size: .7rem }
   .side-panel {
     position: sticky;
     top: 40px;
@@ -894,7 +902,7 @@
               <div class="table-panel-name" id="summary-table-name"></div>
               <div class="table-summary">
                 <span class="stat pk" id="summary-pk-chip"><span class="stat-label">PK</span><span class="stat-value" id="summary-pk-count">0</span></span>
-                <span class="stat"><span class="stat-label">Rows</span><span class="stat-value" id="summary-row-count">0</span><span class="stat-sub" id="summary-row-shown"></span></span>
+                <span class="stat"><span class="stat-label">Rows</span><span class="stat-value" id="summary-row-count">0</span></span>
                 <span class="stat"><span class="stat-label">Columns</span><span class="stat-value" id="summary-col-count">0</span></span>
               </div>
             </div>
@@ -925,6 +933,24 @@
           </div>
           <div class="data-grid-wrap" id="data-grid-wrap"><table class="data-grid"><thead id="data-grid-head"></thead><tbody id="data-grid-body"></tbody></table>
             <div class="data-grid-empty hidden" id="data-grid-empty">No columns match your search.</div>
+          </div>
+          <div class="data-pager" id="editor-pager">
+            <label>Rows per page
+              <select id="editor-page-size">
+                <option value="1000">1,000</option>
+                <option value="2000">2,000</option>
+                <option value="5000">5,000</option>
+                <option value="10000">10,000</option>
+              </select>
+            </label>
+            <span id="editor-page-range" aria-live="polite"></span>
+            <div class="pager-nav" role="group" aria-label="Table pages">
+              <button class="btn secondary sm" id="btn-page-first" title="First page" aria-label="First page">«</button>
+              <button class="btn secondary sm" id="btn-page-prev" title="Previous page" aria-label="Previous page">‹</button>
+              <label>Page <input type="text" id="editor-page-input" inputmode="numeric" autocomplete="off" aria-label="Page number"> of <span id="editor-page-total">1</span></label>
+              <button class="btn secondary sm" id="btn-page-next" title="Next page" aria-label="Next page">›</button>
+              <button class="btn secondary sm" id="btn-page-last" title="Last page" aria-label="Last page">»</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1150,8 +1176,10 @@ let truncateSelectedTables = []
 let editorData = null
 let editorEditMode = false
 let editorPending = null   // { mapped: Set<colIndex>, rows: [[value per column]] } — pasted rows not yet inserted
-let editorSortColumn = null
-let editorSortDir = 'asc'
+let editorLoadSeq = 0
+let editorPageLoading = false
+let editorWriting = false
+let editorCopying = false
 let editorAvailableTables = []
 let isConfigured = false
 let savedConfig = null
@@ -1550,10 +1578,10 @@ function setEditorTableHighlight(index) {
 
 $('btn-load-data').addEventListener('click', loadEditorData)
 $('btn-refresh-data').addEventListener('click', () => {
-  if (!editorData) return
+  if (!editorData || editorPageLoading || editorWriting) return
   $('editor-schema').value = editorData.schema
   editorTableInput.value = editorData.table
-  loadEditorData()
+  fetchEditorPage(editorData.schema, editorData.table, editorData)
 })
 $('btn-edit-mode').addEventListener('click', () => {
   editorEditMode = !editorEditMode
@@ -1563,71 +1591,166 @@ $('btn-edit-mode').addEventListener('click', () => {
 })
 
 // ── Copy grid to clipboard (TSV — pastes cleanly into Excel/Sheets) ───────────
-function editorDataToTSV(includeHeader) {
+function editorDataToTSV(data, includeHeader) {
   const lines = []
-  if (includeHeader) lines.push(editorData.columns.map(c => c.name).join('\t'))
-  editorData.rows.forEach(row => {
+  if (includeHeader) lines.push(data.columns.map(c => c.name).join('\t'))
+  data.rows.forEach(row => {
     lines.push(row.map(v => (v == null ? '' : String(v)).replace(/[\t\r\n]+/g, ' ')).join('\t'))
   })
   return lines.join('\n')
 }
 
 async function copyEditorData(includeHeader, btn) {
-  if (!editorData || !editorData.rows.length) return
-  const text = editorDataToTSV(includeHeader)
+  if (!editorData || !editorData.rows.length || editorCopying || editorPageLoading || editorWriting) return
+  let data = editorData
+  const label = includeHeader ? 'Copy with header' : 'Copy without header'
+  editorCopying = true
+  setLoading(btn, true, 'Copying…')
+  updateEditorControls()
   try {
-    await navigator.clipboard.writeText(text)
-  } catch (_) {
-    const ta = document.createElement('textarea')
-    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'
-    document.body.appendChild(ta); ta.select()
-    try { document.execCommand('copy') } catch (_) {}
-    document.body.removeChild(ta)
+    if (data.total_rows > data.rows.length) {
+      const params = new URLSearchParams({
+        schema: data.schema, table: data.table, all: '1', sort: data.sort || '', dir: data.dir,
+      })
+      const response = await fetch(`/table-data?${params}`)
+      data = await response.json()
+      if (!response.ok || data.error) throw new Error(data.error || 'Could not load rows to copy.')
+    }
+    const text = editorDataToTSV(data, includeHeader)
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch (_) {
+      const ta = document.createElement('textarea')
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'
+      document.body.appendChild(ta); ta.select()
+      try {
+        if (!document.execCommand('copy')) throw new Error('Could not copy table rows.')
+      } finally {
+        ta.remove()
+      }
+    }
+    btn.textContent = 'Copied!'
+    setTimeout(() => { if (btn.textContent === 'Copied!') btn.textContent = label }, 1200)
+  } catch (error) {
+    btn.textContent = label
+    showErr($('err-data-editor'), error.message)
+  } finally {
+    editorCopying = false
+    updateEditorControls()
   }
-  const original = btn.textContent
-  btn.textContent = 'Copied!'
-  setTimeout(() => { btn.textContent = original }, 1200)
 }
 
 $('btn-copy-header').addEventListener('click', () => copyEditorData(true, $('btn-copy-header')))
 $('btn-copy-plain').addEventListener('click', () => copyEditorData(false, $('btn-copy-plain')))
 
 function loadEditorData() {
+  if (editorWriting) return
   const schema = $('editor-schema').value
   const typedTable = editorTableInput.value.trim()
   const table = editorAvailableTables.find(name => name.toLowerCase() === typedTable.toLowerCase())
   if (!schema || !table) return
   editorTableInput.value = table
-  const btn = $('btn-load-data'); hide($('err-data-editor')); hide($('ok-data-editor'))
+  hide($('ok-data-editor'))
+  return fetchEditorPage(schema, table, { page_size: Number($('editor-page-size').value) })
+}
+
+function fetchEditorPage(schema, table, view) {
+  const seq = ++editorLoadSeq
+  const btn = $('btn-load-data')
+  const params = new URLSearchParams({
+    schema, table, page: view.page || 1, page_size: view.page_size,
+    sort: view.sort || '', dir: view.dir || 'asc',
+  })
+  editorPageLoading = true
+  hide($('err-data-editor'))
   setLoading(btn, true, 'Loading…')
-  return fetch(`/table-data?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}`)
-    .then(r => r.json()).then(data => {
-      if (data.error) throw new Error(data.error)
+  updateEditorControls()
+  return fetch(`/table-data?${params}`)
+    .then(async response => {
+      const data = await response.json()
+      if (seq !== editorLoadSeq) return
+      if (!response.ok || data.error) throw new Error(data.error || 'Could not load table rows.')
       if (!editorData || editorData.schema !== data.schema || editorData.table !== data.table) {
         $('editor-column-search').value = ''
         editorPending = null
+        editorEditMode = false
+        $('btn-edit-mode').textContent = '✎ Edit mode'
+        $('btn-edit-mode').classList.remove('edit-on')
       }
-      editorData = data; editorEditMode = false
-      editorSortColumn = null; editorSortDir = 'asc'
-      $('btn-edit-mode').textContent = '✎ Edit mode'
-      $('btn-edit-mode').classList.remove('edit-on')
-      $('btn-edit-mode').disabled = false
-      $('btn-refresh-data').disabled = false
-      $('btn-copy-header').disabled = !data.rows.length
-      $('btn-copy-plain').disabled = !data.rows.length
-      const totalRows = Number(data.total_rows ?? data.rows.length)
+      editorData = data
       $('summary-table-name').innerHTML = `<span class="schema">${escapeHtml(data.schema)}.</span>${escapeHtml(data.table)}`
       $('summary-pk-count').textContent = data.primary_keys.length
       $('summary-pk-chip').title = data.primary_keys.length ? data.primary_keys.join(', ') : 'No primary key'
-      $('summary-row-count').textContent = totalRows.toLocaleString()
-      $('summary-row-shown').textContent = data.rows.length < totalRows ? `(showing ${data.rows.length})` : ''
+      $('summary-row-count').textContent = data.total_rows.toLocaleString()
       $('summary-col-count').textContent = data.columns.length
       show($('editor-table-summary'))
       renderEditorGrid()
+      $('data-grid-wrap').scrollTop = 0
       pushEditorHistory(schema, table)
-    }).catch(error => showErr($('err-data-editor'), error.message))
-    .finally(() => setLoading(btn, false, 'Load data'))
+    }).catch(error => {
+      if (seq === editorLoadSeq) showErr($('err-data-editor'), error.message)
+    }).finally(() => {
+      if (seq !== editorLoadSeq) return
+      editorPageLoading = false
+      setLoading(btn, false, 'Load data')
+      updateEditorControls()
+    })
 }
+
+function updateEditorControls() {
+  const busy = editorPageLoading || editorWriting
+  $('btn-load-data').disabled = busy || !editorAvailableTables.some(
+    name => name.toLowerCase() === editorTableInput.value.trim().toLowerCase(),
+  )
+  $('btn-refresh-data').disabled = $('btn-edit-mode').disabled = busy || !editorData
+  $('btn-copy-header').disabled = $('btn-copy-plain').disabled =
+    busy || editorCopying || !editorData?.rows.length
+  $('btn-paste-discard').disabled = $('btn-paste-insert').disabled = busy
+  if (!editorData) return
+
+  const { page, page_size: size, total_pages: pages, total_rows: total, rows } = editorData
+  $('btn-page-first').disabled = $('btn-page-prev').disabled = busy || page <= 1
+  $('btn-page-next').disabled = $('btn-page-last').disabled = busy || page >= pages
+  $('editor-page-input').disabled = busy || pages <= 1
+  $('editor-page-size').disabled = busy
+  if (editorPageLoading) return
+  const offset = (page - 1) * size
+  $('editor-page-range').textContent = rows.length
+    ? `Rows ${(offset + 1).toLocaleString()}–${(offset + rows.length).toLocaleString()} of ${total.toLocaleString()}`
+    : 'No rows on this page'
+  $('editor-page-input').value = page
+  $('editor-page-total').textContent = pages.toLocaleString()
+  $('editor-page-size').value = size
+}
+
+function goToEditorPage(page) {
+  if (editorPageLoading || editorWriting || !editorData) return
+  const target = Math.max(1, Math.min(page, editorData.total_pages))
+  if (target === editorData.page) {
+    updateEditorControls()
+    return
+  }
+  fetchEditorPage(editorData.schema, editorData.table, { ...editorData, page: target })
+}
+
+$('btn-page-first').addEventListener('click', () => goToEditorPage(1))
+$('btn-page-prev').addEventListener('click', () => goToEditorPage(editorData.page - 1))
+$('btn-page-next').addEventListener('click', () => goToEditorPage(editorData.page + 1))
+$('btn-page-last').addEventListener('click', () => goToEditorPage(editorData.total_pages))
+$('editor-page-input').addEventListener('change', e => {
+  const page = Number(e.target.value)
+  if (Number.isSafeInteger(page) && page > 0) goToEditorPage(page)
+  else updateEditorControls()
+})
+$('editor-page-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); e.target.blur() }
+})
+$('editor-page-size').addEventListener('change', e => {
+  if (editorPageLoading || editorWriting || !editorData) return
+  fetchEditorPage(editorData.schema, editorData.table, {
+    ...editorData, page: 1, page_size: Number(e.target.value),
+  })
+})
 
 // ── Recent-tables history (left panel) ────────────────────────────────────────
 function saveEditorHistory() {
@@ -1683,25 +1806,13 @@ function renderEditorHistory() {
 renderEditorHistory()
 
 function sortEditorData(colIndex) {
-  if (editorSortColumn === colIndex) {
-    editorSortDir = editorSortDir === 'asc' ? 'desc' : 'asc'
-  } else {
-    editorSortColumn = colIndex
-    editorSortDir = 'asc'
-  }
-  const dir = editorSortDir === 'asc' ? 1 : -1
-  editorData.rows.sort((a, b) => {
-    const av = a[colIndex], bv = b[colIndex]
-    if (av == null && bv == null) return 0
-    if (av == null) return 1
-    if (bv == null) return -1
-    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
-    const as = String(av), bs = String(bv)
-    const an = Number(as), bn = Number(bs)
-    if (as.trim() !== '' && bs.trim() !== '' && !isNaN(an) && !isNaN(bn)) return (an - bn) * dir
-    return as.localeCompare(bs, undefined, { numeric: true, sensitivity: 'base' }) * dir
+  if (editorPageLoading || editorWriting) return
+  const column = editorData.columns[colIndex]
+  if (!column.sortable) return
+  fetchEditorPage(editorData.schema, editorData.table, {
+    ...editorData, page: 1, sort: column.name,
+    dir: editorData.sort === column.name && editorData.dir === 'asc' ? 'desc' : 'asc',
   })
-  renderEditorGrid()
 }
 
 function renderEditorGrid() {
@@ -1712,18 +1823,23 @@ function renderEditorGrid() {
   const numTh = document.createElement('th'); numTh.className = 'row-num'; numTh.textContent = '#'
   headerRow.appendChild(numTh)
   editorData.columns.forEach((column, colIndex) => {
-    const th = document.createElement('th'); th.className = 'sortable'; th.dataset.col = colIndex
+    const th = document.createElement('th'); th.dataset.col = colIndex
+    if (column.sortable) {
+      th.className = 'sortable'
+      th.addEventListener('click', () => sortEditorData(colIndex))
+    } else {
+      th.title = `${column.type} columns cannot be sorted`
+    }
     const label = document.createElement('span')
     label.textContent = column.name + (editorData.primary_keys.includes(column.name) ? ' 🔑' : '')
     const arrow = document.createElement('span'); arrow.className = 'sort-arrow'
-    if (editorSortColumn === colIndex) {
+    if (editorData.sort === column.name) {
       th.classList.add('sorted')
-      arrow.textContent = editorSortDir === 'asc' ? '▲' : '▼'
-    } else {
+      arrow.textContent = editorData.dir === 'asc' ? '▲' : '▼'
+    } else if (column.sortable) {
       arrow.textContent = '⇅'
     }
     th.append(label, arrow)
-    th.addEventListener('click', () => sortEditorData(colIndex))
     headerRow.appendChild(th)
   })
   if (editorEditMode) { const th = document.createElement('th'); th.textContent = 'Action'; th.className = 'row-action'; headerRow.appendChild(th) }
@@ -1731,7 +1847,8 @@ function renderEditorGrid() {
   renderPendingRows(body)
   editorData.rows.forEach((row, rowIndex) => {
     const tr = document.createElement('tr')
-    const numTd = document.createElement('td'); numTd.className = 'row-num'; numTd.textContent = rowIndex + 1
+    const numTd = document.createElement('td'); numTd.className = 'row-num'
+    numTd.textContent = ((editorData.page - 1) * editorData.page_size + rowIndex + 1).toLocaleString()
     tr.appendChild(numTd)
     editorData.columns.forEach((column, colIndex) => {
       const td = document.createElement('td'), value = row[colIndex]
@@ -1859,12 +1976,12 @@ function updatePasteBar() {
   $('paste-bar-text').innerHTML =
     `<strong>${count}</strong> pasted row(s) ready — filling <strong>${editorPending.mapped.size}</strong> of ${editorData.columns.length} column(s). ` +
     'Review or edit them below, then insert.'
-  $('btn-paste-insert').disabled = false
+  $('btn-paste-insert').disabled = editorPageLoading || editorWriting
   $('btn-paste-insert').innerHTML = `<span>Insert ${count} row(s)</span>`
 }
 
 document.addEventListener('paste', e => {
-  if (!editorData || $('card-data-editor').classList.contains('hidden')) return
+  if (!editorData || editorPageLoading || editorWriting || $('card-data-editor').classList.contains('hidden')) return
   const text = e.clipboardData && e.clipboardData.getData('text/plain')
   if (!text) return
   const target = e.target
@@ -1879,7 +1996,7 @@ document.addEventListener('paste', e => {
 $('btn-paste-discard').addEventListener('click', () => { editorPending = null; renderEditorGrid() })
 
 $('btn-paste-insert').addEventListener('click', async () => {
-  if (!editorPending || !editorPending.rows.length) return
+  if (editorPageLoading || editorWriting || !editorPending || !editorPending.rows.length) return
   const btn = $('btn-paste-insert'), count = editorPending.rows.length
   const indexes = [...editorPending.mapped].sort((a, b) => a - b)
   const payload = {
@@ -1887,6 +2004,8 @@ $('btn-paste-insert').addEventListener('click', async () => {
     columns: indexes.map(i => editorData.columns[i].name),
     rows: editorPending.rows.map(row => indexes.map(i => row[i])),
   }
+  editorWriting = true
+  updateEditorControls()
   setLoading(btn, true, 'Inserting…'); hide($('err-data-editor')); hide($('ok-data-editor'))
   try {
     const response = await fetch('/table-data', {
@@ -1895,11 +2014,15 @@ $('btn-paste-insert').addEventListener('click', async () => {
     const data = await response.json()
     if (!response.ok || data.error) throw new Error(data.error || 'Insert failed.')
     editorPending = null
-    await loadEditorData()
+    await fetchEditorPage(editorData.schema, editorData.table, editorData)
     $('ok-data-editor').textContent = data.message; show($('ok-data-editor'))
   } catch (error) {
     showErr($('err-data-editor'), error.message)
+  } finally {
+    editorWriting = false
     setLoading(btn, false, `Insert ${count} row(s)`)
+    updatePasteBar()
+    updateEditorControls()
   }
 })
 
@@ -1927,6 +2050,7 @@ $('editor-column-search-clear').addEventListener('click', () => {
 })
 
 async function saveEditorRow(rowIndex, tr, button) {
+  if (editorPageLoading || editorWriting) return
   const row = editorData.rows[rowIndex], keys = {}, values = {}
   editorData.columns.forEach((column, index) => {
     if (editorData.identifier_columns.includes(column.name)) keys[column.name] = row[index]
@@ -1939,6 +2063,8 @@ async function saveEditorRow(rowIndex, tr, button) {
   if (!editorData.primary_keys.length && !window.confirm(
     'This table has no primary key. Save only if the original row values identify exactly one row?'
   )) return
+  editorWriting = true
+  updateEditorControls()
   setLoading(button, true, 'Saving…'); hide($('err-data-editor')); hide($('ok-data-editor'))
   try {
     const response = await fetch('/table-data', {
@@ -1948,9 +2074,13 @@ async function saveEditorRow(rowIndex, tr, button) {
     const data = await response.json()
     if (!response.ok || data.error) throw new Error(data.error || 'Update failed.')
     $('ok-data-editor').textContent = data.message; show($('ok-data-editor'))
-    await loadEditorData()
+    await fetchEditorPage(editorData.schema, editorData.table, editorData)
   } catch (error) {
-    showErr($('err-data-editor'), error.message); setLoading(button, false, 'Save')
+    showErr($('err-data-editor'), error.message)
+  } finally {
+    editorWriting = false
+    setLoading(button, false, 'Save')
+    updateEditorControls()
   }
 }
 
