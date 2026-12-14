@@ -1,12 +1,10 @@
 import time
 from pathlib import Path
 
-import openpyxl
 import pyodbc
 
 from db_import.db import _build_conn_str
 from db_import.datacheck import _datacheck_log
-from db_import.excel_reader import scan_tables, extract_table
 from db_import.delimited import read_csv_rows
 from db_import.sql_export import _write_import_sql
 from db_import.import_jobs import (
@@ -68,12 +66,11 @@ def _run_sql_generate_job(job_id, cfg, tmp_path, table_name, schema, delimiter, 
                 pass
 
 
-def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred_schema,
+def _run_import_job(job_id, cfg, tmp_path, selected_names, preferred_schema,
                     table_schemas=None, csv_table=None, delimiter=",", header_mode="auto",
                     *, trim_trailing_spaces=True):
     table_schemas = table_schemas or {}
     conn = None
-    wb = None
     try:
         _set_job_state(job_id, "running")
         conn_str, err = _build_conn_str(
@@ -84,57 +81,9 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
             return
         conn = pyodbc.connect(conn_str, timeout=10)
 
-        if csv_table:
-            _run_csv_import(job_id, conn, tmp_path, csv_table, selected_names,
-                            table_schemas.get(csv_table) or preferred_schema, delimiter, header_mode,
-                            trim_trailing_spaces=trim_trailing_spaces)
-            _finish_import_job(job_id)
-            return
-
-        wb = openpyxl.load_workbook(tmp_path, data_only=True, read_only=True)
-        if sheet_name not in wb.sheetnames:
-            _fail_import_job(job_id, f"Sheet '{sheet_name}' not found.")
-            return
-
-        ws = wb[sheet_name]
-        metas = scan_tables(ws)
-        if selected_names is None:
-            selected_names = [meta["name"] for meta in metas]
-            _replace_job_queue(job_id, selected_names)
-
-        selected_set = set(selected_names)
-        pending = set(selected_names)
-        for meta in metas:
-            table_name = meta["name"]
-            if table_name not in selected_set:
-                continue
-            pending.discard(table_name)
-            schema = table_schemas.get(table_name) or preferred_schema
-            _mark_job_table(job_id, table_name, "running", "Importing", schema=schema)
-            try:
-                headers, rows = extract_table(ws, meta)
-                if not headers:
-                    result = {"name": table_name, "status": "skip", "message": "Header row empty", "errors": []}
-                else:
-                    progress_cb = lambda done, total, tn=table_name: _mark_job_progress(job_id, tn, done, total)
-                    result = _import_one(conn, table_name, headers, rows, schema, progress_cb)
-            except Exception as e:
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                result = {"name": table_name, "status": "failed", "message": f"Failed: {e}", "errors": []}
-            _mark_job_table(
-                job_id,
-                table_name,
-                result.get("status", "failed"),
-                result.get("message", ""),
-                result.get("errors", []),
-                schema=schema,
-            )
-
-        for table_name in pending:
-            _mark_job_table(job_id, table_name, "skip", "Table not found in sheet", [])
+        _run_csv_import(job_id, conn, tmp_path, csv_table, selected_names,
+                        table_schemas.get(csv_table) or preferred_schema, delimiter, header_mode,
+                        trim_trailing_spaces=trim_trailing_spaces)
         _finish_import_job(job_id)
     except Exception as e:
         _fail_import_job(job_id, f"Import failed: {e}")
@@ -142,11 +91,6 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
-        if wb is not None:
-            try:
-                wb.close()
             except Exception:
                 pass
 

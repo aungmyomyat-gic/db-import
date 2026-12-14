@@ -35,7 +35,6 @@ def do_import():
         return jsonify({"error": "No DB connection saved. Please set it up first."}), 400
 
     tmp_path   = session.get("tmp_path")
-    sheet_name = session.get("sheet_name")
     payload = request.json or {}
 
     # Only import the tables the user ticked (None = all, for backward compat).
@@ -47,6 +46,8 @@ def do_import():
         return jsonify({"error": "No tables selected."}), 400
 
     if not tmp_path or not Path(tmp_path).exists():
+        return jsonify({"error": "Session expired — please re-upload the file."}), 400
+    if session.get("file_kind") != "csv":
         return jsonify({"error": "Session expired — please re-upload the file."}), 400
 
     conn_str, err = _build_conn_str(
@@ -80,8 +81,8 @@ def do_import():
 
     worker = threading.Thread(
         target=_run_import_job,
-        args=(job_id, cfg, str(tmp_path), sheet_name, selected_names, preferred_schema, table_schemas,
-              session.get("csv_table") if session.get("file_kind") == "csv" else None,
+        args=(job_id, cfg, str(tmp_path), selected_names, preferred_schema, table_schemas,
+              session.get("csv_table"),
               session.get("delimiter", ","), header_mode),
         kwargs={"trim_trailing_spaces": trim_trailing_spaces},
         daemon=True,

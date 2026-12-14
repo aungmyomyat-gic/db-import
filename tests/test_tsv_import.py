@@ -132,6 +132,12 @@ class TsvImportTests(unittest.TestCase):
                 self.assertEqual(connection.committed, [("1", " file.pdf  ", " ")])
                 self.assertIn("(N'1', N' file.pdf  ', N' ');", sql)
 
+    def test_excel_upload_is_rejected(self):
+        client = importer.app.test_client()
+        response = self.upload(client, b"", "MDNNOP.xlsx")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(".csv or .tsv", response.get_json()["error"])
+
     def test_tsv_must_be_named_after_the_table(self):
         client = importer.app.test_client()
         p1, p2, p3 = self.patched(FakeConnection())
