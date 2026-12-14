@@ -67,20 +67,6 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
 - **SQL Generate** — turn a CSV or TSV into the same SQL file the import offers
   for download, without importing it. Only the table's column metadata is read;
   no rows are changed.
-- **Truncate Table** — empty one or more tables in a schema.
-- **Data Editor** — browse every record in any table:
-  - pages of 1,000, 2,000, 5,000 or 10,000 rows (the choice is remembered)
-  - row numbers, and a summary of primary keys, total rows and columns
-  - sort by clicking a column header (sorted by the database, across all
-    pages); search columns by name
-  - edit rows in place (Edit mode)
-  - copy the current page to Excel, with or without the header
-  - download every row as a UTF-8 CSV, in the current sort order. The
-    file without a header can be imported again with CSV import
-  - paste rows copied from Excel (Ctrl+V), review them, then insert
-- **SQL Runner** — run all or selected SQL with schema-aware table-name and SQL
-  keyword suggestions, multiple result grids, write-query confirmation, and
-  one-click copying for the first result.
 - **Update notification** — when a new version is released, the app shows an
   "Update available" popup with the changes.
 
@@ -217,7 +203,7 @@ so code and template changes apply without a rebuild. Rebuild only when
 
 | File | What it is |
 | --- | --- |
-| `app.py` | Flask backend: Excel scanning, import jobs, truncate, data editor API, version check |
+| `app.py` | Flask backend for file scanning, imports, SQL generation, and version checks |
 | `templates/index.html` | The whole UI (HTML, CSS and JS in one file) |
 | `version.json` | Current version, release notes and the update-check URL |
 | `release.sh` | Release script (see below) |
