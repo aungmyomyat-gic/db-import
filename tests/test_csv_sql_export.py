@@ -17,6 +17,7 @@ import db_import.import_jobs as import_jobs
 import db_import.import_runner as import_runner
 import db_import.importer as import_engine
 import db_import.sql_export as sql_export
+from db_import.values import _csv_value
 from db_patch import db_patches
 
 
@@ -495,11 +496,19 @@ class SqlGenerateTests(unittest.TestCase):
                     with client.get(snapshot["sql_download_url"]) as download:
                         sql = download.data.decode("utf-8-sig")
                     if mode == "trim":
-                        self.assertIn("(N'  0001', N'  Tokyo, \"Japan\"\u3000', 42),", sql)
+                        self.assertIn("(N'  0001', N'  Tokyo, \"Japan\"', 42),", sql)
                         self.assertIn("(N'', NULL, 0);", sql)
                     else:
                         self.assertIn("(N'  0001  ', N'  Tokyo, \"Japan\"\u3000  ', 42),", sql)
                         self.assertIn("(N'   ', N'   ', 0);", sql)
+
+    def test_csv_value_trims_only_trailing_half_width_and_full_width_spaces(self):
+        self.assertEqual(_csv_value("abc \u3000 \u3000", "nvarchar"), "abc")
+        self.assertEqual(_csv_value("  abc\u3000", "nvarchar"), "  abc")
+        self.assertEqual(_csv_value("abc\t", "nvarchar"), "abc\t")
+        self.assertEqual(_csv_value("abc\r\n", "nvarchar"), "abc\r\n")
+        self.assertIsNone(_csv_value("\u3000\u3000", "nvarchar"))
+        self.assertEqual(_csv_value("abc\u3000 ", "nvarchar", trim_trailing_spaces=False), "abc\u3000 ")
 
     def test_missing_table_is_skipped_without_download(self):
         _, _, snapshot = self.generate(FakeConnection(table_exists=False), self.csv_bytes([["0001"]]))

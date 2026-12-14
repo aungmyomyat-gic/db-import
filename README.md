@@ -25,7 +25,7 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
     or **Data row**. The default is Header when more than half match.
   The preview also lists the lines that do not have the expected number of
   values, and the import asks for confirmation before replacing the table's
-  rows. For text fields, choose **Right trim (half-width spaces)** (the default)
+  rows. For text fields, choose **Right trim (half-width / full-width spaces)** (the default)
   or **Keep trailing spaces**. Both options preserve leading spaces. Blank
   values become NULL, or the type's default for NOT NULL columns.
   UTF-8 and Shift-JIS files both work.

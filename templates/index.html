@@ -574,7 +574,7 @@
       <div>
         <label for="datacheck-text-spaces">Trailing spaces in text fields</label>
         <select id="datacheck-text-spaces">
-          <option value="trim">Right trim (half-width spaces)</option>
+          <option value="trim">Right trim (half-width / full-width spaces)</option>
           <option value="keep">Keep trailing spaces</option>
         </select>
       </div>
@@ -647,7 +647,7 @@
       <div>
         <label for="sqlgen-text-spaces">Trailing spaces in text fields</label>
         <select id="sqlgen-text-spaces">
-          <option value="trim">Right trim (half-width spaces)</option>
+          <option value="trim">Right trim (half-width / full-width spaces)</option>
           <option value="keep">Keep trailing spaces</option>
         </select>
       </div>
@@ -721,7 +721,7 @@
     <fieldset id="import-text-space-options">
       <legend>Trailing spaces in text fields</legend>
       <div class="radio-options">
-        <label><input type="radio" name="import-text-spaces" value="trim" checked> Right trim (half-width spaces)</label>
+        <label><input type="radio" name="import-text-spaces" value="trim" checked> Right trim (half-width / full-width spaces)</label>
         <label><input type="radio" name="import-text-spaces" value="keep"> Keep trailing spaces</label>
       </div>
     </fieldset>
@@ -1408,7 +1408,7 @@ $('btn-import').addEventListener('click', () => {
   const warning = data && data.mismatched_count
     ? `\n\n${data.mismatched_count} rows do not have ${data.expected} values.` : ''
   const spaceAction = textSpaces === 'trim' ? 'trimmed' : 'kept'
-  if (!confirm(`Replace every row in ${target}${rows}?\n\nTrailing half-width spaces in text fields will be ${spaceAction}.${warning}`)) return
+  if (!confirm(`Replace every row in ${target}${rows}?\n\nTrailing half-width / full-width spaces in text fields will be ${spaceAction}.${warning}`)) return
   hide($('err-import'))
   hide($('card-results'))
   setupSqlDownload({})

@@ -3,7 +3,8 @@ def _csv_value(value, dtype, *, trim_trailing_spaces=True):
     if dtype not in STRING_TYPES:
         value = value.strip()
     elif trim_trailing_spaces:
-        value = value.rstrip(" ")
+        # Trim trailing half-width and full-width (U+3000) spaces only; keep tabs and line breaks.
+        value = value.rstrip(" \u3000")
     return None if value == "" else value
 
 
