@@ -457,9 +457,11 @@
   .alert.info  { background: #1e3a5f; border: 1px solid #1e40af; color: #93c5fd }
   .alert.warn  { background: #3d2f00; border: 1px solid #a16207; color: #fde68a }
   .header-check-notes { margin: 6px 0 0; padding-left: 18px }
-  .header-choice { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin-top: 10px }
-  .header-choice label { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; color: inherit; font-size: .85rem }
-  .header-choice input { width: auto; margin: 0 }
+  .radio-options { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin-top: 10px }
+  .radio-options label { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; color: inherit; font-size: .85rem }
+  .radio-options input { width: auto; margin: 0; accent-color: #4f46e5 }
+  #import-text-space-options { border: 0; margin-top: 14px; min-width: 0 }
+  #import-text-space-options legend { color: #94a3b8; font-size: .85rem }
   .file-change-warning { display: flex; align-items: center; justify-content: space-between; gap: 14px }
 
   .hidden { display: none !important }
@@ -736,13 +738,13 @@
       <tbody id="preview-body"></tbody>
     </table>
 
-    <div class="hidden" id="import-text-space-options" style="margin-top:14px;max-width:320px">
-      <label for="import-text-spaces">Trailing spaces in text fields</label>
-      <select id="import-text-spaces">
-        <option value="trim">Right trim (half-width spaces)</option>
-        <option value="keep">Keep trailing spaces</option>
-      </select>
-    </div>
+    <fieldset class="hidden" id="import-text-space-options">
+      <legend>Trailing spaces in text fields</legend>
+      <div class="radio-options">
+        <label><input type="radio" name="import-text-spaces" value="trim" checked> Right trim (half-width spaces)</label>
+        <label><input type="radio" name="import-text-spaces" value="keep"> Keep trailing spaces</label>
+      </div>
+    </fieldset>
     <div class="btn-row">
       <button class="btn" id="btn-import"><span>Import selected tables</span></button>
       <span id="select-count" style="align-self:center;color:#64748b;font-size:.82rem"></span>
@@ -1378,7 +1380,7 @@ function headerCheckView(report, mode, radioName) {
   let html = text
   if (notes.length) html += `<ul class="header-check-notes">${notes.map(n => `<li>${n}</li>`).join('')}</ul>`
   if (c.status === 'partial') {
-    html += `<div class="header-choice" role="radiogroup" aria-label="Use the first row as">
+    html += `<div class="radio-options" role="radiogroup" aria-label="Use the first row as">
       <span>Use the first row as:</span>
       <label><input type="radio" name="${radioName}" value="yes" ${header ? 'checked' : ''}> Header (names not in the table are skipped)</label>
       <label><input type="radio" name="${radioName}" value="no" ${header ? '' : 'checked'}> Data row (imported)</label>
@@ -1487,7 +1489,9 @@ function updateSelectCount() {
 $('btn-import').addEventListener('click', () => {
   const tables = selectedNames()
   if (!tables.length) { showErr($('err-import'), 'Select at least one table.'); return }
-  const textSpaces = currentFileKind === 'csv' ? $('import-text-spaces').value : undefined
+  const textSpaces = currentFileKind === 'csv'
+    ? document.querySelector('input[name="import-text-spaces"]:checked').value
+    : undefined
   if (currentFileKind === 'csv') {
     const data = csvHeaderReport
     const target = `${schemaFor(tables[0])}.${tables[0]}`
@@ -1544,7 +1548,7 @@ function setImportControlsDisabled(disabled) {
   rowChecks().forEach(chk => { chk.disabled = disabled })
   $('chk-all').disabled = disabled
   schemaSelects().forEach(sel => { sel.disabled = disabled })
-  $('import-text-spaces').disabled = disabled
+  $('import-text-space-options').disabled = disabled
   $('btn-change-sheet').disabled = disabled
   $('btn-rescan').disabled = disabled
 }
