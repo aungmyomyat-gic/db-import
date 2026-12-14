@@ -462,6 +462,12 @@ def header_mode_arg(value):
     return value
 
 
+def trim_trailing_spaces_arg(value):
+    if value is not None and value not in ("trim", "keep"):
+        raise RouteError("text_spaces must be trim or keep.")
+    return value != "keep"
+
+
 def csv_has_header(first_row, column_names):
     """True when most non-blank cells of first_row are column names of the table."""
     return check_header(first_row, column_names)["header"]
@@ -527,12 +533,11 @@ def _datacheck_table_columns(cursor, schema, table_name):
     return columns
 
 
-def _datacheck_value_problem(value, col):
+def _datacheck_value_problem(value, col, *, trim_trailing_spaces=True):
     """Return (severity, reason) when value does not fit col, else None."""
     dtype = col["type"]
-    if dtype not in STRING_TYPES:
-        value = value.strip()
-    if value == "":
+    value = _csv_value(value, dtype, trim_trailing_spaces=trim_trailing_spaces)
+    if value is None:
         return None   # blank -> NULL, or the type default for NOT NULL columns
     if dtype in _DATACHECK_INT_RANGES:
         if not _DATACHECK_INT_RE.fullmatch(value):
@@ -567,7 +572,7 @@ def _datacheck_value_problem(value, col):
     return None
 
 
-def _datacheck_file_issues(raw, columns, delimiter=","):
+def _datacheck_file_issues(raw, columns, delimiter=",", *, trim_trailing_spaces=True):
     """Return (rows_checked, issues, header) for CSV / TSV bytes checked against table columns."""
     for encoding in CSV_ENCODINGS:
         try:
@@ -605,7 +610,7 @@ def _datacheck_file_issues(raw, columns, delimiter=","):
         for index, (value, col) in enumerate(zip(row, positional)):
             if col is None:
                 continue   # header column that is not in the table: the import skips it
-            problem = _datacheck_value_problem(value, col)
+            problem = _datacheck_value_problem(value, col, trim_trailing_spaces=trim_trailing_spaces)
             if problem:
                 issues.append({**base, "column": col["name"], "type": col["label"],
                                "position": index + 1, "value": value,
@@ -613,11 +618,13 @@ def _datacheck_file_issues(raw, columns, delimiter=","):
     return rows_checked, issues, header
 
 
-def _datacheck_log(conn, path, schema, table_name, delimiter=","):
+def _datacheck_log(conn, path, schema, table_name, delimiter=",", *, trim_trailing_spaces=True):
     columns = _datacheck_table_columns(conn.cursor(), schema, table_name)
     if not columns:
         return
-    _, issues, _ = _datacheck_file_issues(Path(path).read_bytes(), columns, delimiter)
+    _, issues, _ = _datacheck_file_issues(
+        Path(path).read_bytes(), columns, delimiter, trim_trailing_spaces=trim_trailing_spaces,
+    )
     print(f"[DATA CHECK] {schema}.{table_name}: {len(issues)} problems", flush=True)
     for i in issues:
         if i["column"] is None:
@@ -854,10 +861,12 @@ def convert_comma_csv_to_tsv():
     })
 
 
-def _csv_value(value, dtype):
+def _csv_value(value, dtype, *, trim_trailing_spaces=True):
     """CSV text -> insert value. Blank becomes NULL (NOT NULL columns get a default later)."""
     if dtype not in STRING_TYPES:
         value = value.strip()
+    elif trim_trailing_spaces:
+        value = value.rstrip(" ")
     return None if value == "" else value
 
 
@@ -961,6 +970,10 @@ def data_check():
     schema = request.form.get("schema", "").strip()
     if not schema:
         return jsonify({"error": "Schema is required."}), 400
+    try:
+        trim_trailing_spaces = trim_trailing_spaces_arg(request.form.get("text_spaces"))
+    except RouteError as e:
+        return jsonify({"error": e.message}), e.status
     cfg = load_config()
     if not cfg:
         return jsonify({"error": "No DB connection saved."}), 400
@@ -981,7 +994,9 @@ def data_check():
         return jsonify({"error": f"Table {schema}.{table_name} not found."}), 404
     raw = file.read()
     try:
-        rows_checked, issues, header = _datacheck_file_issues(raw, columns, delimiter)
+        rows_checked, issues, header = _datacheck_file_issues(
+            raw, columns, delimiter, trim_trailing_spaces=trim_trailing_spaces,
+        )
         first_row = first_file_row(raw, delimiter)
     except Exception as e:
         return jsonify({"error": f"Cannot read file: {e}"}), 400
@@ -1330,6 +1345,7 @@ def do_import():
                          for name, schema in raw_schemas.items() if str(schema).strip()}
     try:
         header_mode = header_mode_arg(payload.get("header"))   # CSV only
+        trim_trailing_spaces = trim_trailing_spaces_arg(payload.get("text_spaces"))
     except RouteError as e:
         return jsonify({"error": e.message}), e.status
 
@@ -1346,6 +1362,7 @@ def do_import():
         args=(job_id, cfg, str(tmp_path), sheet_name, selected_names, preferred_schema, table_schemas,
               session.get("csv_table") if session.get("file_kind") == "csv" else None,
               session.get("delimiter", ","), header_mode),
+        kwargs={"trim_trailing_spaces": trim_trailing_spaces},
         daemon=True,
     )
     worker.start()
@@ -1378,10 +1395,8 @@ def download_import_sql(job_id):
 
 
 # ── SQL Generate ──────────────────────────────────────────────────────────────
-# Turns a CSV/TSV into the same SQL file the import offers for download
-# (DELETE + INSERTs), without importing it. Only table metadata is read from
-# the database; no rows are changed. Poll /import/status/<job_id> and download
-# from /import/sql/<job_id>.
+# Turns a CSV/TSV into a SQL file (DELETE + INSERTs), with optional trailing
+# space trimming. Poll /import/status/<job_id> and download from /import/sql/<job_id>.
 
 @app.route("/sql/generate", methods=["POST"])
 def sql_generate():
@@ -1400,6 +1415,7 @@ def sql_generate():
     schema = request.form.get("schema", "").strip()
     try:
         header_mode = header_mode_arg(request.form.get("header"))
+        trim_trailing_spaces = trim_trailing_spaces_arg(request.form.get("text_spaces"))
         cfg = _saved_config()
         if not schema:
             raise RouteError("Schema is required.")
@@ -1423,11 +1439,13 @@ def sql_generate():
         snapshot = _job_snapshot(job)
     threading.Thread(target=_run_sql_generate_job,
                      args=(job_id, cfg, str(tmp), table_name, schema, delimiter, header_mode),
+                     kwargs={"trim_trailing_spaces": trim_trailing_spaces},
                      daemon=True).start()
     return jsonify(snapshot), 202
 
 
-def _run_sql_generate_job(job_id, cfg, tmp_path, table_name, schema, delimiter, header_mode="auto"):
+def _run_sql_generate_job(job_id, cfg, tmp_path, table_name, schema, delimiter, header_mode="auto",
+                          *, trim_trailing_spaces=True):
     conn = None
     sql_path = Path(SQL_EXPORT_DIR.name) / f"{job_id}.sql"
     try:
@@ -1442,7 +1460,10 @@ def _run_sql_generate_job(job_id, cfg, tmp_path, table_name, schema, delimiter, 
         _mark_job_table(job_id, table_name, "running", "Generating SQL", schema=schema)
         try:
             rows, _ = read_csv_rows(tmp_path, delimiter)
-            prepared = _prepare_import(conn.cursor(), table_name, None, rows, schema, header_mode)
+            prepared = _prepare_import(
+                conn.cursor(), table_name, None, rows, schema, header_mode,
+                trim_trailing_spaces=trim_trailing_spaces,
+            )
             progress_cb = lambda done, total: _mark_job_progress(job_id, table_name, done, total)
             _write_import_sql(sql_path, schema, table_name, prepared["plan"], prepared["rows"],
                               prepared["db_cols"], progress_cb)
@@ -1640,7 +1661,8 @@ def _fail_import_job(job_id, message):
 
 
 def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred_schema,
-                    table_schemas=None, csv_table=None, delimiter=",", header_mode="auto"):
+                    table_schemas=None, csv_table=None, delimiter=",", header_mode="auto",
+                    *, trim_trailing_spaces=True):
     table_schemas = table_schemas or {}
     conn = None
     wb = None
@@ -1656,7 +1678,8 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
 
         if csv_table:
             _run_csv_import(job_id, conn, tmp_path, csv_table, selected_names,
-                            table_schemas.get(csv_table) or preferred_schema, delimiter, header_mode)
+                            table_schemas.get(csv_table) or preferred_schema, delimiter, header_mode,
+                            trim_trailing_spaces=trim_trailing_spaces)
             _finish_import_job(job_id)
             return
 
@@ -1721,7 +1744,7 @@ def _run_import_job(job_id, cfg, tmp_path, sheet_name, selected_names, preferred
 
 
 def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema, delimiter=",",
-                    header_mode="auto"):
+                    header_mode="auto", *, trim_trailing_spaces=True):
     if selected_names is None:
         _replace_job_queue(job_id, [table_name])
     elif table_name not in selected_names:
@@ -1731,7 +1754,8 @@ def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema, 
     _mark_job_table(job_id, table_name, "running", "Importing", schema=schema)
     sql_path = Path(SQL_EXPORT_DIR.name) / f"{job_id}.sql"
     try:   # also logs the data check to the container log
-        _datacheck_log(conn, tmp_path, schema, table_name, delimiter)
+        _datacheck_log(conn, tmp_path, schema, table_name, delimiter,
+                       trim_trailing_spaces=trim_trailing_spaces)
     except Exception as e:
         print(f"[DATA CHECK] failed: {e}", flush=True)
     started = time.perf_counter()   # times reading the file + writing it to the table
@@ -1739,7 +1763,8 @@ def _run_csv_import(job_id, conn, tmp_path, table_name, selected_names, schema, 
         rows, _ = read_csv_rows(tmp_path, delimiter)
         progress_cb = lambda done, total: _mark_job_progress(job_id, table_name, done, total)
         result = _import_one(conn, table_name, None, rows, schema, progress_cb,
-                             sql_export_path=sql_path, header_mode=header_mode)
+                             sql_export_path=sql_path, header_mode=header_mode,
+                             trim_trailing_spaces=trim_trailing_spaces)
     except Exception as e:
         try:
             conn.rollback()
@@ -1911,13 +1936,13 @@ class SkipTable(Exception):
     """The table cannot be imported (not found, no matching columns); not an error."""
 
 
-def _prepare_import(cursor, table_name, headers, rows, schema, header_mode="auto"):
+def _prepare_import(cursor, table_name, headers, rows, schema, header_mode="auto",
+                    *, trim_trailing_spaces=True):
     """
     Read-only: match the rows to the table's columns. headers=None means a CSV:
     when its first row holds the table's column names it is a header (columns
     matched by name), otherwise the row values are matched to the table's
-    columns by position. Shared by the import and by SQL Generate so both
-    produce the same INSERT values. Raises SkipTable.
+    columns by position. Raises SkipTable.
     """
     # Resolve the actual schema (e.g. 'lvapdbf'), not the login default ('dbo').
     cursor.execute(
@@ -1950,20 +1975,26 @@ def _prepare_import(cursor, table_name, headers, rows, schema, header_mode="auto
     extra_csv_cols = 0
     is_csv = headers is None
     csv_header = False
-    check = check_header(rows[0], [info["name"] for info in db_cols.values()]) if is_csv and rows else None
-    if check and resolve_header(check, header_mode):
-        csv_header = True
-        headers = [normalize_cell(cell) for cell in rows[0]]
-        rows = rows[1:]
-        types = [db_cols[h.upper()]["type"] if h.upper() in db_cols else None for h in headers]
-        rows = [[_csv_value(v, t) for v, t in zip(row, types)] for row in rows]
-    elif is_csv:
-        width = max((len(row) for row in rows), default=0)
-        ordered = list(db_cols.values())
-        headers = [info["name"] for info in ordered[:width]]
-        extra_csv_cols = max(0, width - len(ordered))
-        types = [info["type"] for info in ordered[:width]]
-        rows = [[_csv_value(v, t) for v, t in zip(row, types)] for row in rows]
+    check = None
+    if is_csv:
+        if rows:
+            check = check_header(rows[0], [info["name"] for info in db_cols.values()])
+        if check and resolve_header(check, header_mode):
+            csv_header = True
+            headers = [normalize_cell(cell) for cell in rows[0]]
+            rows = rows[1:]
+            types = [db_cols[h.upper()]["type"] if h.upper() in db_cols else None for h in headers]
+        else:
+            width = max((len(row) for row in rows), default=0)
+            ordered = list(db_cols.values())
+            headers = [info["name"] for info in ordered[:width]]
+            extra_csv_cols = max(0, width - len(ordered))
+            types = [info["type"] for info in ordered[:width]]
+        rows = [
+            [_csv_value(value, dtype, trim_trailing_spaces=trim_trailing_spaces)
+             for value, dtype in zip(row, types)]
+            for row in rows
+        ]
 
     # Which sheet header maps to which DB column?
     sheet_idx = {h.upper(): i for i, h in enumerate(headers) if h.upper() in db_cols}
@@ -2001,12 +2032,13 @@ def _prepare_import(cursor, table_name, headers, rows, schema, header_mode="auto
 
 
 def _import_one(conn, table_name, headers, rows, preferred_schema="lvapdbf", progress_cb=None,
-                sql_export_path=None, header_mode="auto"):
+                sql_export_path=None, header_mode="auto", *, trim_trailing_spaces=True):
     """Replace the table's rows (see _prepare_import for how rows map to columns)."""
     cursor = conn.cursor()
     schema = preferred_schema
     try:
-        prepared = _prepare_import(cursor, table_name, headers, rows, schema, header_mode)
+        prepared = _prepare_import(cursor, table_name, headers, rows, schema, header_mode,
+                                   trim_trailing_spaces=trim_trailing_spaces)
     except SkipTable as e:
         return {"name": table_name, "status": "skip", "message": str(e)}
     rows, db_cols, plan = prepared["rows"], prepared["db_cols"], prepared["plan"]

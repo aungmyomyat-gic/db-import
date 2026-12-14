@@ -44,9 +44,9 @@ class TsvImportTests(unittest.TestCase):
     def header_check(self, client, schema="lvapdbf", header="auto"):
         return client.post("/csv/header-check", json={"schema": schema, "header": header})
 
-    def run_import(self, client, header="auto"):
+    def run_import(self, client, header="auto", *, text_spaces=None):
         response = client.post("/import", json={"tables": ["MSHHKP"], "schemas": {"MSHHKP": "lvapdbf"},
-                                                "header": header})
+                                                "header": header, "text_spaces": text_spaces})
         self.assertEqual(response.status_code, 202)
         job_id = response.get_json()["job_id"]
         deadline = time.monotonic() + 3
@@ -94,7 +94,7 @@ class TsvImportTests(unittest.TestCase):
 
     def test_import_replaces_rows_and_offers_sql_download(self):
         connection = FakeConnection(metadata=METADATA)
-        raw = ("CODE\tFILE_NAME\tQTY\r\n1\t熱衝撃試験（1-08,2-08と併用).pdf\t3\r\n2\t \t\r\n"
+        raw = ("CODE\tFILE_NAME\tQTY\r\n1\t 熱衝撃試験（1-08,2-08と併用).pdf  \t3\r\n2\t \t\r\n"
                '3\t"→\t8885"\t4\r\n').encode("cp932")
         client = importer.app.test_client()
         p1, p2, p3 = self.patched(connection)
@@ -110,10 +110,27 @@ class TsvImportTests(unittest.TestCase):
             download = client.get(snapshot["sql_download_url"])
             sql = download.data.decode("utf-8-sig")
             download.close()
-        self.assertEqual(connection.committed, [("1", "熱衝撃試験（1-08,2-08と併用).pdf", "3"),
-                                                ("2", " ", None), ("3", "→\t8885", "4")])
-        self.assertIn("N'熱衝撃試験（1-08,2-08と併用).pdf'", sql)
+        self.assertEqual(connection.committed, [("1", " 熱衝撃試験（1-08,2-08と併用).pdf", "3"),
+                                                ("2", None, None), ("3", "→\t8885", "4")])
+        self.assertIn("N' 熱衝撃試験（1-08,2-08と併用).pdf'", sql)
+        self.assertIn("(N'2', NULL, NULL),", sql)
         self.assertTrue(any(s.startswith("TRUNCATE") for s in connection.statements))
+
+    def test_csv_and_tsv_imports_can_keep_trailing_spaces(self):
+        for ext, delimiter in (("csv", ","), ("tsv", "\t")):
+            with self.subTest(extension=ext):
+                connection = FakeConnection(metadata=METADATA)
+                raw = delimiter.join(("1", " file.pdf  ", " ")).encode()
+                client = importer.app.test_client()
+                p1, p2, p3 = self.patched(connection)
+                with p1, p2, p3:
+                    self.assertEqual(self.upload(client, raw, f"MSHHKP.{ext}").status_code, 200)
+                    snapshot = self.run_import(client, text_spaces="keep")
+                    self.assertEqual(snapshot["results"][0]["status"], "ok")
+                    with client.get(snapshot["sql_download_url"]) as download:
+                        sql = download.data.decode("utf-8-sig")
+                self.assertEqual(connection.committed, [("1", " file.pdf  ", " ")])
+                self.assertIn("(N'1', N' file.pdf  ', N' ');", sql)
 
     def test_tsv_must_be_named_after_the_table(self):
         client = importer.app.test_client()

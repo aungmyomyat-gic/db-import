@@ -573,9 +573,18 @@
     <div class="card-title active"><span class="step step-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span> Data Check</div>
     <p class="subtitle" style="margin-bottom:18px">Checks a CSV or TSV against its table before you import it. Values are separated by commas in a <code>.csv</code> and by tabs in a <code>.tsv</code>. The table comes from the file name (DSHKKP.csv or DSHKKP.tsv → DSHKKP). If the first row holds column names it is used as the header and columns are matched by name; otherwise they are matched by position. Column types, lengths and precision are read from the database. Nothing is imported.</p>
     <div id="err-datacheck" class="alert error hidden"></div>
-    <div style="margin-bottom:14px;max-width:320px">
-      <label for="datacheck-schema">Schema</label>
-      <select id="datacheck-schema"><option value="">Loading schemas…</option></select>
+    <div class="row" style="margin-bottom:14px;max-width:640px">
+      <div>
+        <label for="datacheck-schema">Schema</label>
+        <select id="datacheck-schema"><option value="">Loading schemas…</option></select>
+      </div>
+      <div>
+        <label for="datacheck-text-spaces">Trailing spaces in text fields</label>
+        <select id="datacheck-text-spaces">
+          <option value="trim">Right trim (half-width spaces)</option>
+          <option value="keep">Keep trailing spaces</option>
+        </select>
+      </div>
     </div>
     <div class="drop-zone" id="datacheck-drop-zone">
       <input type="file" id="datacheck-file-input" accept=".csv,.tsv">
@@ -635,11 +644,20 @@
   <!-- ── SQL Generate (CSV / TSV → SQL file, nothing imported) ── -->
   <div class="card hidden" id="card-sql-generate">
     <div class="card-title active"><span class="step step-sqlgen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></svg></span> SQL Generate</div>
-    <p class="subtitle" style="margin-bottom:18px">Turns a CSV or TSV file into a SQL file (<code>DELETE</code> followed by <code>INSERT</code>s) that you can download and run later. The table comes from the file name (MDNNOP.csv → MDNNOP). The values are matched to the table's columns the same way as CSV import: a header row is matched by column name, otherwise values are matched by position. Column types are read from the database. <strong>Nothing is imported and no rows are changed.</strong></p>
+    <p class="subtitle" style="margin-bottom:18px">Turns a CSV or TSV file into a SQL file (<code>DELETE</code> followed by <code>INSERT</code>s) that you can download and run later. The table comes from the file name (MDNNOP.csv → MDNNOP). Headers are matched by column name. Files without headers are matched by column position. <strong>Generation only reads table metadata.</strong></p>
     <div id="err-sqlgen" class="alert error hidden"></div>
-    <div style="margin-bottom:14px;max-width:320px">
-      <label for="sqlgen-schema">Schema</label>
-      <select id="sqlgen-schema"><option value="">Loading schemas…</option></select>
+    <div class="row" style="margin-bottom:14px;max-width:640px">
+      <div>
+        <label for="sqlgen-schema">Schema</label>
+        <select id="sqlgen-schema"><option value="">Loading schemas…</option></select>
+      </div>
+      <div>
+        <label for="sqlgen-text-spaces">Trailing spaces in text fields</label>
+        <select id="sqlgen-text-spaces">
+          <option value="trim">Right trim (half-width spaces)</option>
+          <option value="keep">Keep trailing spaces</option>
+        </select>
+      </div>
     </div>
     <div class="drop-zone" id="sqlgen-drop-zone">
       <input type="file" id="sqlgen-file-input" accept=".csv,.tsv">
@@ -718,6 +736,13 @@
       <tbody id="preview-body"></tbody>
     </table>
 
+    <div class="hidden" id="import-text-space-options" style="margin-top:14px;max-width:320px">
+      <label for="import-text-spaces">Trailing spaces in text fields</label>
+      <select id="import-text-spaces">
+        <option value="trim">Right trim (half-width spaces)</option>
+        <option value="keep">Keep trailing spaces</option>
+      </select>
+    </div>
     <div class="btn-row">
       <button class="btn" id="btn-import"><span>Import selected tables</span></button>
       <span id="select-count" style="align-self:center;color:#64748b;font-size:.82rem"></span>
@@ -1206,6 +1231,7 @@ function handleFile(file) {
 function setFileKind(kind, format) {
   currentFileKind = kind
   currentFileFormat = format === 'tsv' ? 'tsv' : 'csv'
+  $('import-text-space-options').classList.toggle('hidden', kind !== 'csv')
   // A CSV / TSV has no sheets to switch between.
   ;['btn-change-sheet', 'btn-change-sheet-results'].forEach(id => {
     $(id).classList.toggle('hidden', kind === 'csv')
@@ -1461,13 +1487,15 @@ function updateSelectCount() {
 $('btn-import').addEventListener('click', () => {
   const tables = selectedNames()
   if (!tables.length) { showErr($('err-import'), 'Select at least one table.'); return }
+  const textSpaces = currentFileKind === 'csv' ? $('import-text-spaces').value : undefined
   if (currentFileKind === 'csv') {
     const data = csvHeaderReport
     const target = `${schemaFor(tables[0])}.${tables[0]}`
     const rows = data ? ` with the ${data.records} rows of ${$('file-name').textContent}` : ''
     const warning = data && data.mismatched_count
       ? `\n\n${data.mismatched_count} rows do not have ${data.expected} values.` : ''
-    if (!confirm(`Replace every row in ${target}${rows}?${warning}`)) return
+    const spaceAction = textSpaces === 'trim' ? 'trimmed' : 'kept'
+    if (!confirm(`Replace every row in ${target}${rows}?\n\nTrailing half-width spaces in text fields will be ${spaceAction}.${warning}`)) return
   }
   hide($('err-import'))
   hide($('card-results'))
@@ -1483,6 +1511,7 @@ $('btn-import').addEventListener('click', () => {
       tables,
       schemas: Object.fromEntries(tables.map(name => [name, schemaFor(name)])),
       header: currentFileKind === 'csv' ? csvHeaderMode : 'auto',
+      text_spaces: textSpaces,
     })
   })
   .then(r => r.json())
@@ -1515,6 +1544,7 @@ function setImportControlsDisabled(disabled) {
   rowChecks().forEach(chk => { chk.disabled = disabled })
   $('chk-all').disabled = disabled
   schemaSelects().forEach(sel => { sel.disabled = disabled })
+  $('import-text-spaces').disabled = disabled
   $('btn-change-sheet').disabled = disabled
   $('btn-rescan').disabled = disabled
 }
@@ -1765,10 +1795,13 @@ function loadDataCheckSchemas() {
 }
 
 let lastDataCheckFile = null
+let dataCheckRequest = 0
 $('datacheck-schema').addEventListener('change', () => runDataCheck(lastDataCheckFile))
+$('datacheck-text-spaces').addEventListener('change', () => runDataCheck(lastDataCheckFile))
 
 function runDataCheck(file) {
   if (!file) return
+  const requestId = ++dataCheckRequest
   lastDataCheckFile = file
   hide($('err-datacheck')); hide($('datacheck-results'))
   $('datacheck-file-name').textContent = `Checking ${file.name}…`
@@ -1776,7 +1809,9 @@ function runDataCheck(file) {
   const form = new FormData()
   form.append('file', file)
   form.append('schema', $('datacheck-schema').value)
+  form.append('text_spaces', $('datacheck-text-spaces').value)
   fetch('/data/check', { method: 'POST', body: form }).then(r => r.json()).then(data => {
+    if (requestId !== dataCheckRequest) return
     if (data.error) throw new Error(data.error)
     $('datacheck-file-name').textContent = `${data.filename} → ${data.schema}.${data.table} (${data.columns.length} columns) · ` +
       (data.header ? 'header row found, matched by name' : 'no header row, matched by position')
@@ -1806,6 +1841,7 @@ function runDataCheck(file) {
       </tr>`).join('')
     show($('datacheck-results'))
   }).catch(error => {
+    if (requestId !== dataCheckRequest) return
     hide($('datacheck-file-name'))
     showErr($('err-datacheck'), error.message)
   })
@@ -1967,6 +2003,7 @@ let sqlGenRunning = false
 function setSqlGenBusy(busy, label) {
   sqlGenRunning = busy
   $('sqlgen-schema').disabled = busy
+  $('sqlgen-text-spaces').disabled = busy
   $('sqlgen-drop-zone').classList.toggle('disabled', busy)
   setLoading($('btn-sqlgen-run'), busy, label)
   if (!busy) $('btn-sqlgen-run').disabled = !sqlGenFile
@@ -1996,6 +2033,7 @@ $('btn-sqlgen-run').addEventListener('click', () => {
   const form = new FormData()
   form.append('file', sqlGenFile)
   form.append('schema', $('sqlgen-schema').value)
+  form.append('text_spaces', $('sqlgen-text-spaces').value)
   fetch('/sql/generate', { method: 'POST', body: form }).then(r => r.json()).then(job => {
     if (job.error) throw new Error(job.error)
     setLoading($('btn-sqlgen-run'), true, 'Generating SQL…')
@@ -2048,6 +2086,11 @@ function finishSqlGen(status) {
   }
   show($('sqlgen-results'))
 }
+
+$('sqlgen-text-spaces').addEventListener('change', () => {
+  hide($('sqlgen-results'))
+  $('sqlgen-status').innerHTML = ''
+})
 
 $('sqlgen-file-input').addEventListener('change', e => {
   pickSqlGenFile(e.target.files[0])

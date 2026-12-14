@@ -18,17 +18,19 @@ CONFIG = dict(host="example", port=1433, database="test", username="user", passw
 
 
 class DataCheckTests(unittest.TestCase):
-    def check(self, raw, filename, schema="lvapdbf"):
+    def check(self, raw, filename, schema="lvapdbf", *, text_spaces=None):
         client = importer.app.test_client()
+        data = {"schema": schema, "file": (io.BytesIO(raw), filename)}
+        if text_spaces is not None:
+            data["text_spaces"] = text_spaces
         with patch.object(importer, "load_config", return_value=CONFIG), \
              patch.object(importer, "_build_conn_str", return_value=("mock", None)), \
              patch.object(importer.pyodbc, "connect", return_value=FakeConnection(metadata=METADATA)):
-            return client.post("/data/check", data={"schema": schema, "file": (io.BytesIO(raw), filename)},
-                               content_type="multipart/form-data")
+            return client.post("/data/check", data=data, content_type="multipart/form-data")
 
     def test_csv_and_tsv_give_the_same_problems(self):
-        csv = self.check(b"001,12,ok\n0002,x,toolong\n", "MDNNOP.csv").get_json()
-        tsv = self.check(b"001\t12\tok\n0002\tx\ttoolong\n", "MDNNOP.tsv").get_json()
+        csv = self.check(b"001  ,12,ok   \n0002,x,toolong\n", "MDNNOP.csv").get_json()
+        tsv = self.check(b"001  \t12\tok   \n0002\tx\ttoolong\n", "MDNNOP.tsv").get_json()
         self.assertEqual((csv["format"], tsv["format"]), ("csv", "tsv"))
         for data in (csv, tsv):
             self.assertEqual((data["rows_checked"], data["bad_rows"], data["error_count"]), (2, 1, 3))
@@ -39,6 +41,13 @@ class DataCheckTests(unittest.TestCase):
         data = self.check(b'001\t1\t"a\tb"\n002\t2\ta,b\n', "MDNNOP.tsv").get_json()
         self.assertEqual(data["error_count"], 0)
         self.assertEqual(data["issue_count"], 0)
+
+    def test_check_counts_trailing_spaces_when_kept(self):
+        raw = b"001  ,12,ok   \n"
+        data = self.check(raw, "MDNNOP.csv", text_spaces="keep").get_json()
+        self.assertEqual(data["error_count"], 2)
+        self.assertEqual([(i["column"], i["value"]) for i in data["issues"]],
+                         [("CODE", "001  "), ("MEMO", "ok   ")])
 
     def test_header_row_and_partial_header_warning(self):
         full = self.check(b"QTY\tCODE\n5\t001\n", "MDNNOP.tsv").get_json()

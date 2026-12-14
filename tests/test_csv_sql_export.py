@@ -149,12 +149,12 @@ class CsvSqlExportTests(unittest.TestCase):
 
     def test_success_script_matches_odbc_values_and_defaults_across_batches(self):
         connection = FakeConnection()
-        rows = [["0001", "12.50", "O'Brien 日本語", "", ""],
+        rows = [["0001", "12.50", " O'Brien 日本語  ", "", ""],
                 ["0002", "", "line\r\nGO\r\ntext", "1", "2026-11-22"]]
         with patch.object(importer, "IMPORT_BATCH_SIZE", 1):
             job = self.run_csv(connection, rows)
         self.assertEqual(connection.committed, [
-            ("0001", "12.50", "O'Brien 日本語", 0, "1900-01-01", ""),
+            ("0001", "12.50", " O'Brien 日本語", 0, "1900-01-01", ""),
             ("0002", None, "line\r\nGO\r\ntext", "1", "2026-11-22", ""),
         ])
         path = Path(job["sql_path"])
@@ -162,7 +162,7 @@ class CsvSqlExportTests(unittest.TestCase):
         sql = path.read_text(encoding="utf-8-sig")
         self.assertTrue(sql.startswith("DELETE FROM lvapdbf.MDNNOP;\nINSERT INTO lvapdbf.MDNNOP "))
         self.assertIn("(CODE, AMOUNT, DESCRIPTION, ACTIVE, CREATED, REQUIRED)\nVALUES\n", sql)
-        self.assertIn("(N'0001', 12.50, N'O''Brien 日本語', 0, N'1900-01-01', N''),\n", sql)
+        self.assertIn("(N'0001', 12.50, N' O''Brien 日本語', 0, N'1900-01-01', N''),\n", sql)
         self.assertIn("(N'0002', NULL,", sql)
         self.assertIn("NCHAR(13)", sql)
         self.assertIn("NCHAR(10)", sql)
@@ -396,7 +396,7 @@ class CsvSqlExportTests(unittest.TestCase):
 
 
 class SqlGenerateTests(unittest.TestCase):
-    """SQL Generate writes the import's SQL file but never changes the database."""
+    """SQL Generate writes a script using read-only table metadata."""
 
     CONFIG = dict(host="example", port=1433, database="test", username="user", password="secret")
 
@@ -412,12 +412,15 @@ class SqlGenerateTests(unittest.TestCase):
                     Path(job["sql_path"]).unlink(missing_ok=True)
             importer.IMPORT_JOBS.clear()
 
-    def generate(self, connection, raw, filename="MDNNOP.csv", schema="lvapdbf"):
+    def generate(self, connection, raw, filename="MDNNOP.csv", schema="lvapdbf", *, text_spaces=None):
         client = importer.app.test_client()
+        data = {"file": (io.BytesIO(raw), filename), "schema": schema}
+        if text_spaces is not None:
+            data["text_spaces"] = text_spaces
         with patch.object(importer, "load_config", return_value=self.CONFIG), \
              patch.object(importer, "_build_conn_str", return_value=("mock connection", None)), \
              patch.object(importer.pyodbc, "connect", return_value=connection):
-            response = client.post("/sql/generate", data={"file": (io.BytesIO(raw), filename), "schema": schema})
+            response = client.post("/sql/generate", data=data)
             if response.status_code != 202:
                 return client, response, None
             job_id = response.json["job_id"]
@@ -436,7 +439,7 @@ class SqlGenerateTests(unittest.TestCase):
         return stream.getvalue().encode("utf-8")
 
     def test_generated_sql_matches_import_export_and_db_is_untouched(self):
-        rows = [["0001", "12.50", "O'Brien 日本語", "", ""], ["0002", "", "text", "1", "2026-11-22"]]
+        rows = [["0001", "12.50", "O'Brien 日本語  ", "", ""], ["0002", "", "text", "1", "2026-11-22"]]
         connection = FakeConnection()
         client, response, snapshot = self.generate(connection, self.csv_bytes(rows))
         self.assertEqual(response.status_code, 202)
@@ -470,6 +473,30 @@ class SqlGenerateTests(unittest.TestCase):
         self.assertIn("NCHAR(9)", sql)   # the quoted tab is kept inside the value
         self.assertIn("N'0001'", sql)
 
+    def test_trailing_space_options_for_csv_and_tsv(self):
+        metadata = [("CODE", "varchar", "NO", None), ("DESCRIPTION", "nvarchar", "YES", None),
+                    ("QTY", "int", "NO", None)]
+        rows = [["  0001  ", '  Tokyo, "Japan"\u3000  ', " 42 "], ["   ", "   ", " 0 "]]
+        tsv_rows = [["QTY", "DESCRIPTION", "CODE"], *[row[::-1] for row in rows]]
+
+        for ext, delimiter, file_rows in (("csv", ",", rows), ("tsv", "\t", tsv_rows)):
+            for mode in ("trim", "keep"):
+                with self.subTest(extension=ext, mode=mode):
+                    client, response, snapshot = self.generate(
+                        FakeConnection(metadata=metadata), self.csv_bytes(file_rows, delimiter),
+                        f"MDNNOP.{ext}", text_spaces=mode,
+                    )
+                    self.assertEqual(response.status_code, 202)
+                    self.assertEqual(snapshot["results"][0]["status"], "ok")
+                    with client.get(snapshot["sql_download_url"]) as download:
+                        sql = download.data.decode("utf-8-sig")
+                    if mode == "trim":
+                        self.assertIn("(N'  0001', N'  Tokyo, \"Japan\"\u3000', 42),", sql)
+                        self.assertIn("(N'', NULL, 0);", sql)
+                    else:
+                        self.assertIn("(N'  0001  ', N'  Tokyo, \"Japan\"\u3000  ', 42),", sql)
+                        self.assertIn("(N'   ', N'   ', 0);", sql)
+
     def test_missing_table_is_skipped_without_download(self):
         _, _, snapshot = self.generate(FakeConnection(table_exists=False), self.csv_bytes([["0001"]]))
         self.assertEqual(snapshot["state"], "done")
@@ -481,6 +508,7 @@ class SqlGenerateTests(unittest.TestCase):
         self.assertEqual(self.generate(FakeConnection(), raw, "MDNNOP.xlsx")[1].status_code, 400)
         self.assertEqual(self.generate(FakeConnection(), raw, "123.csv")[1].status_code, 400)
         self.assertEqual(self.generate(FakeConnection(), raw, schema="")[1].status_code, 400)
+        self.assertEqual(self.generate(FakeConnection(), raw, text_spaces="other")[1].status_code, 400)
         self.assertEqual(self.generate(FakeConnection(), b"0001,a\x81", "MDNNOP.csv")[1].status_code, 400)
 
 

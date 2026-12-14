@@ -25,7 +25,9 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
     or **Data row**. The default is Header when more than half match.
   The preview also lists the lines that do not have the expected number of
   values, and the import asks for confirmation before replacing the table's
-  rows. Blank values become NULL, or the type's default for NOT NULL columns.
+  rows. For text fields, choose **Right trim (half-width spaces)** (the default)
+  or **Keep trailing spaces**. Both options preserve leading spaces. Blank
+  values become NULL, or the type's default for NOT NULL columns.
   UTF-8 and Shift-JIS files both work.
   After a successful CSV / TSV import, **Download SQL** appears in Import Results.
   The UTF-8 `.sql` file starts with `DELETE FROM schema.table;`, followed by
@@ -62,11 +64,11 @@ the tables afterwards. It runs in Docker and opens at http://localhost:5000.
   before importing it: every value is compared with its column's type, length
   and precision from the database, and rows with the wrong number of values
   are listed. A header row is found the same way as in the import, and a
-  partial match is shown as a warning. Nothing is imported. The same check is
-  printed to the container log on every CSV / TSV import.
-- **SQL Generate** — turn a CSV or TSV into the same SQL file the import offers
-  for download, without importing it. Only the table's column metadata is read;
-  no rows are changed.
+  partial match is shown as a warning. Use the same trailing-space option as
+  the planned import. The import log uses the option selected at import time.
+- **SQL Generate** produces a downloadable SQL script from a CSV or TSV using
+  the selected trailing-space option. It reads only the target table's column
+  metadata.
 - **Update notification** — when a new version is released, the app shows an
   "Update available" popup with the changes.
 
